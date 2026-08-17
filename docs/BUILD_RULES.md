@@ -1,0 +1,197 @@
+# 项目代码生成规则（Build Rules）
+
+> 本文档是**"如何从 `PROJECT_PLAN.md` 生成代码"**的执行规则，与 `PROJECT_PLAN.md`（"要建什么"）配套，回答"怎么建、每步怎么才算完成"。
+>
+> 适用范围：Multimodal Multi-Agent Platform 的全部代码生成过程。
+> 本文档是代码生成的**唯一流程依据**；若与 `PROJECT_PLAN.md` 冲突，以本文档的流程为准，以 `PROJECT_PLAN.md` 的接口/架构为准。
+
+---
+
+## 0. 文档关系
+
+| 文档 | 回答 | 何时用 |
+|---|---|---|
+| `PROJECT_PLAN.md` | 要建什么（架构/接口/类/阶段） | 每个模块生成前，读对应章节 |
+| `BUILD_RULES.md`（本文档） | 怎么建（流程/规则/完成定义） | 全程遵守 |
+| `BUILD_LOG.md` | 建到哪了（进度 + 决策日志） | 每阶段结束后追加一行 |
+| `phases/phase-NN-summary.md` | 每阶段总结 | 每阶段产物 |
+| `phases/phase-NN-dev-mentor.md` | 每阶段模块/功能详解 | 每阶段产物（dev-mentor 输出） |
+
+---
+
+## 1. 铁律（反幻觉核心原则）
+
+1. **小步可验证，每步必须"能跑"**：每次只交付"一个模块 + 它的测试"，跑绿（`pytest` 通过 / `uvicorn` 启动 / import 无错）才算完成。**代码能运行是最强的幻觉过滤器**——语法错、import 错、缺方法跑一次全暴露。
+
+2. **契约先行**：先写抽象接口 / dataclass（纯契约，无业务逻辑），再写实现。所有实现对着契约写、对着契约测。契约文件小、好审、稳定，是防止跨文件漂移的锚点。
+
+3. **只读相关章节，不靠记忆**：写每个模块前，用 `Read` 只读 `PROJECT_PLAN.md` 对应章节（§5 Runtime、§9 MCP、§10 Operator、§14 Observability…），对着真实文本生成；**不把整份方案塞进上下文硬背**。
+
+4. **git 回滚网**：当前目录不是 git 仓库，**Phase 1 第一步先 `git init`**，之后每个增量 commit。任何一步跑偏，`git checkout` 一键退回，不整段重写。
+
+5. **测试即规格（test-as-spec）**：把每个阶段的"验收标准"直接写成 pytest 用例，先写测试或边写边测。测试是可执行的规格。
+
+6. **不提前并行**：正确性优先的活，**禁止**一开始就用多 subagent 并行生成文件（会各自为政、接口更难对齐）。正确顺序：契约层先串行定死 → 之后确实独立的模块（不同 Operator、不同 MCP server）再考虑并行。
+
+7. **只推进到绿**：任何一步不通过，就地修复，**不假装完成、不跳到下一步**。
+
+---
+
+## 2. 每阶段固定工作流（The Loop）
+
+每个阶段（以及阶段内的每个增量）都严格按这个循环执行：
+
+```
+① 读     → Read PROJECT_PLAN.md 对应章节 + 已生成的契约/实现文件
+② 契约   → 若本阶段含新抽象，先写接口/dataclass
+③ 实现   → 生成本模块实现（单个文件或紧密相关的一组文件）
+④ 测试   → 同步写 pytest 单测（对应验收标准）
+⑤ 验证   → 跑 pytest / 启动检查，红→就地修，绿→继续
+⑥ 提交   → git commit（一条清晰的中文 commit message）
+⑦ 总结   → 写 phases/phase-NN-summary.md + 追加 BUILD_LOG.md
+⑧ 讲解   → 调用 skill: dev-mentor，生成 phases/phase-NN-dev-mentor.md
+```
+
+> **粒度铁律**：步骤 ②-⑥ 的最小单位是"一个文件 + 它的测试 + 跑绿 + commit"。绝不跨多步跳。
+
+---
+
+## 3. 每阶段结束：总结 + dev-mentor 讲解（强制）
+
+### 3.1 总结（`phases/phase-NN-summary.md`）
+
+每阶段结束时生成，固定包含：
+
+```markdown
+# Phase NN 总结
+
+## 完成内容
+- 新建文件清单（相对路径 + 一句话职责）
+- 关键接口 / 类签名
+- 关键设计决策（为什么这么做）
+
+## 验证结果
+- pytest 结果（用例数 / 通过数）
+- 启动检查 / import 检查结果
+- 遇到并解决的问题
+
+## 数据流（本阶段视角）
+- 谁调用谁、数据如何流动（可配 mermaid）
+
+## 下一步
+- 下一阶段入口 + 前置依赖是否就绪
+```
+
+### 3.2 dev-mentor 讲解（`phases/phase-NN-dev-mentor.md`）
+
+调用 **skill: dev-mentor**，对**本阶段完成的每个模块/功能**生成详细讲解，**必须覆盖**：
+
+1. **职责与设计**：这个模块干什么、为什么这么设计、对应 `PROJECT_PLAN.md` 哪个章节/哪个 UI-TARS 源码映射。
+2. **数据流向**：输入 → 处理 → 输出，谁调用谁、数据如何在模块间流动（用 mermaid 时序图/流程图标注）。
+3. **技术栈 / 框架发挥的作用**：明确本模块用到的每个技术（FastAPI / LangGraph / MCP / pydantic / asyncio / Redis / PostgreSQL / Qdrant / Playwright / ComfyUI / SSE 等）**在这里承担什么角色、为什么选它、没有它会怎样、换成别的会失去什么**。
+4. **关键代码路径**：指向具体文件 / 函数 / 类。
+
+> dev-mentor 的产物是**独立讲解文档**，与代码同存于 `docs/phases/`，作为面试复习与"我懂这行代码为什么这么写"的证据。
+
+### 3.3 存档位置约定
+
+```
+docs/
+├── PROJECT_PLAN.md          # 方案（只读参考）
+├── BUILD_RULES.md           # 本文档
+├── BUILD_LOG.md             # 进度日志（每阶段追加一行：阶段/状态/关键决策）
+└── phases/
+    ├── phase-01-summary.md
+    ├── phase-01-dev-mentor.md
+    ├── phase-02-summary.md
+    ├── phase-02-dev-mentor.md
+    └── ...
+```
+
+---
+
+## 4. 分阶段构建计划（对齐 PROJECT_PLAN.md 的 Phase 1–14）
+
+> Phase 0（源码调研）已完成。以下为代码生成阶段。**大阶段（如 Phase 2）必须拆成内部增量，按 §2 循环逐个交付**。
+>
+> **项目根目录**：`E:\code\AgentMesh`（项目名 AgentMesh）。代码全部生成在此目录下；`docs/`（方案/规则/phases）随项目一同入库。
+
+| 阶段 | 目标 | 交付物（核心） | 验证方式（Definition of Done） |
+|---|---|---|---|
+| **P1** 项目骨架 | git init + 工程化地基 | `pyproject.toml`、`app/core/config.py`、`app/main.py`、`GET /api/health`、pytest 配置 | `uvicorn` 启动；`curl /api/health` 返回 200；pytest 空跑绿 |
+| **P2** Agent Runtime | 自研执行内核 | 契约层 + 事件流 + ToolManager + ToolCallEngine + MessageHistory + ExecutionController + Agent 组装 | mock Model/Operator 跑通完整 Observe→Think→Act→Finish；单测全绿 |
+| **P3** FastAPI Backend | 后端服务 | Task/Session/文件 + `run` + SSE 流 + AgentService 桥接 | API 创建任务并流式返回事件 |
+| **P4** LangGraph | 多 Agent 编排 | WorkflowState + orchestrator 图 + 节点薄壳 + checkpoint | 图跑通 Planner→…→Final；refine 有上限 |
+| **P5** MCP/Tool | 统一工具接入 | MCPClient（多 transport）+ mcp-servers + 权限/超时/追踪 | MCP server 工具被发现、调用、追踪 |
+| **P6** Multimodal/VLM | 多模态推理 | 模型 image content + Vision Agent + OCR | 图片输入 → VLM 输出 |
+| **P7** Image Gen + Critic | 图像生成闭环 | ComfyUI Operator + Image Agent + Critic + refine | 生成图 → Critic 评分 → 自动 refine |
+| **P8** Memory + RAG | 记忆与检索 | 短期/长期/会话记忆 + RAG 管道（Qdrant） | 文档入库 → 检索 → Agent 引用 |
+| **P9** Observability | 可观测 | TraceStore + usage/cost + 事件回放 | 一次任务完整 Trace 可查询 |
+| **P10** Auth/RBAC | 安全 | JWT + 权限 + 限流 + 审批 | 未授权拒绝；高危操作触发审批 |
+| **P11** Frontend | 前端（参考 UI-TARS UI + `ui-ux-pro-max` 设计） | React 页面（Chat/Trace/Workflow/审批/图预览） | 页面实时显示 Agent 事件流 |
+| **P12** Docker/Deploy | 部署 | compose + nginx + 健康检查 | `docker compose up` 一键起 |
+| **P13** Evaluation | 评估 | 评估集 + 指标脚本 | 跑出成功率/成本/latency 报告 |
+| **P14** 优化与展示 | 求职收尾 | README + 3 Demo 录屏 + 简历/QA 素材 | README 含架构图 + Demo 可演示 |
+
+### 4.1 Phase 2（Agent Runtime）内部增量拆解（大阶段拆分的范例）
+
+大阶段必须拆成如下"一个文件 + 一个测试"的可验证增量，逐个走 §2 循环：
+
+```
+P2.1 契约层   → runtime/event/events.py + tool/base.py + operator/base.py + model/base.py
+               ✅ python -c "import app.runtime" 无错
+P2.2 事件流   → EventStreamProcessor + 单测（subscribe/send/get_events）
+P2.3 ToolManager → 注册表 + 单测（注册/调用/异常捕获）
+P2.4 ToolCallEngine → native/prompt/structured_outputs 三策略 + 单测
+P2.5 MessageHistory → 事件→消息重建 + 单测（含 maxImagesCount 图像省略）
+P2.6 context_engineer → 图像压缩 + @file/@dir 引用展开 + 单测
+P2.7 ExecutionController → 状态机/abort/防并发 + 单测
+P2.8 Agent 组装 → Agent/BaseAgent/AgentRunner/LoopExecutor/LLMProcessor/StreamAdapter
+               ✅ 用 mock Model/Operator 跑通完整循环
+```
+
+其余大阶段（P3/P5/P8…）在进入时按同样方式现拆，写进当阶段的 summary。
+
+---
+
+## 5. 代码规范
+
+- **语言**：Python 3.11+，全量类型注解（`from __future__ import annotations`）。
+- **异步**：IO 边界（模型调用/工具/Operator/DB）一律 `async`；纯计算/解析同步。
+- **抽象先行**：Runtime 依赖抽象接口（`Protocol` 或 `ABC`），具体实现注入，不反向依赖。
+- **命名**：文件 `snake_case.py`；类 `PascalCase`；函数/变量 `snake_case`；常量 `UPPER_SNAKE`。
+- **目录**：严格按 `PROJECT_PLAN.md` §18 的 Monorepo 结构，`runtime/`（引擎）与 `agents/`（实例）与 `workflows/`（编排）三者解耦。
+- **模型边界**：Agent 只调 OpenAI 兼容 `chat.completions.create`（含 stream），图片 `data:image/...;base64` 内联；不引入 LangChain 包。**模型层必须兼容国内外主流模型**（OpenAI / DeepSeek / Qwen(DashScope) / Moonshot / 智谱 GLM 等），统一走 OpenAI 兼容协议，换模型 = 换 `base_url` + `model_id`，用 `app/models/registry.py`（Model Registry）管理。
+- **UI 设计**：前端页面（Phase 11 及任何 mockup）**参考 UI-TARS Desktop 的界面风格**，并使用 **`ui-ux-pro-max` 设计技能**产出可视化设计稿后再写代码；参考其"聊天 + 实时 Trace"交互骨架，但不照搬 GUI 自动化布局。
+- **测试**：pytest + pytest-asyncio；Runtime 测试 100% 用 mock Model/Operator，不依赖真实模型/环境（这是"解耦"的直接证据）。
+- **工具链**：ruff（lint+format）+ mypy（类型检查）从 P1 就配上，纳入验证步骤。
+- **commit**：一条中文 message，格式 `phase(NN): 模块名 — 一句话说明`。
+
+---
+
+## 6. "完成"的统一定义（Definition of Done）
+
+一个阶段（或增量）只有同时满足以下**全部**才算完成：
+
+- [ ] 代码已生成，且 `ruff` + `mypy` 通过
+- [ ] 对应 pytest 用例全绿
+- [ ] 已 `git commit`
+- [ ] `phases/phase-NN-summary.md` 已写（含数据流）
+- [ ] 已调用 dev-mentor 生成 `phases/phase-NN-dev-mentor.md`（含数据流向 + 技术栈作用）
+- [ ] `BUILD_LOG.md` 已追加一行
+
+任何一项未满足，**不得**进入下一阶段。
+
+---
+
+## 7. 执行约定（每次生成代码时的开场确认）
+
+每次开始一个新阶段前，我会：
+
+1. 先 `Read` `PROJECT_PLAN.md` 对应章节 + 上一阶段的 summary/dev-mentor；
+2. 把本阶段拆成增量，更新任务列表（TaskCreate/TaskUpdate）；
+3. 报告"本阶段范围 + 增量清单 + 验证方式"，**得到你确认后再动工**；
+4. 逐增量执行 §2 循环，跑绿给你看；
+5. 阶段末执行 §3（总结 + dev-mentor 讲解）。
+
+> 除非你明确说"直接生成不用确认"，否则每个阶段动工前先对齐范围，避免跑偏返工。
