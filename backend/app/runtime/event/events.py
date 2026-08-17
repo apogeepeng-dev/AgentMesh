@@ -51,14 +51,6 @@ class BaseEvent(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
-class ToolCall(BaseModel):
-    """一次工具调用（对应 OpenAI `tool_calls` 中的一项）。"""
-
-    id: str = Field(default_factory=lambda: uuid.uuid4().hex)
-    name: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
-
-
 class PlanStep(BaseModel):
     """计划中的一个步骤（对应 tarko `PlanStep`）。"""
 

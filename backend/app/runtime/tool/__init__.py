@@ -1,5 +1,5 @@
 """工具与工具调用引擎。"""
 
-from app.runtime.tool.base import Tool, ToolFunction
+from app.runtime.tool.base import Tool, ToolCall, ToolFunction, ToolResult
 
-__all__ = ["Tool", "ToolFunction"]
+__all__ = ["Tool", "ToolCall", "ToolFunction", "ToolResult"]
