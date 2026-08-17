@@ -25,8 +25,8 @@ def compress_image_to_webp(
     quality: int = 80,
 ) -> bytes:
     """把图片（png/jpg 等）压缩为 webp 并限制宽度，返回 webp 字节。"""
-    with Image.open(io.BytesIO(image_bytes)) as img:
-        img = img.convert("RGB")
+    with Image.open(io.BytesIO(image_bytes)) as img_file:
+        img: Image.Image = img_file.convert("RGB")
         if img.width > max_width:
             ratio = max_width / img.width
             img = img.resize((max_width, int(img.height * ratio)))
