@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import sessions_router, tasks_router, traces_router
+from app.api.routes import auth_router, sessions_router, tasks_router, traces_router
 from app.core.config import get_settings
 
 
@@ -24,6 +24,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    app.include_router(auth_router)
     app.include_router(tasks_router)
     app.include_router(sessions_router)
     app.include_router(traces_router)

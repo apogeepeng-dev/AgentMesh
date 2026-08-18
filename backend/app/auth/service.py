@@ -1,10 +1,13 @@
-"""认证服务（注册/登录，对应 PROJECT_PLAN §15）。"""
+"""认证服务（注册/登录/鉴权，对应 PROJECT_PLAN §15）。"""
 
 from __future__ import annotations
+
+from typing import Any
 
 from app.auth.security import (
     create_access_token,
     create_refresh_token,
+    decode_token,
     hash_password,
     verify_password,
 )
@@ -12,7 +15,7 @@ from app.auth.users import User, UserStore
 
 
 class AuthService:
-    """注册 + 登录，返回 JWT。"""
+    """注册 + 登录 + 签发/校验 JWT。"""
 
     def __init__(
         self,
@@ -39,7 +42,19 @@ class AuthService:
         user = await self._store.get_by_email(email)
         if user is None or not verify_password(password, user.hashed_password):
             return None
+        return self.issue_tokens(user.id)
+
+    async def get_user(self, user_id: str) -> User | None:
+        """按 id 查用户。"""
+        return await self._store.get(user_id)
+
+    def issue_tokens(self, user_id: str) -> tuple[str, str]:
+        """为某用户签发 access + refresh token。"""
         return (
-            create_access_token(user.id, self._secret, self._access_minutes),
-            create_refresh_token(user.id, self._secret, self._refresh_days),
+            create_access_token(user_id, self._secret, self._access_minutes),
+            create_refresh_token(user_id, self._secret, self._refresh_days),
         )
+
+    def decode(self, token: str) -> dict[str, Any]:
+        """解码并校验 JWT。"""
+        return decode_token(token, self._secret)
