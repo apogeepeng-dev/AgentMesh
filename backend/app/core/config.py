@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     host: str = "127.0.0.1"
     port: int = 8000
+    secret_key: str = "dev-secret-change-me-0123456789abcdef"  # 生产环境需覆盖
 
 
 @lru_cache
