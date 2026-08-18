@@ -18,15 +18,16 @@
 - Phase 04 LangGraph Multi-Agent ✅（`9b350eb`）
 - Phase 05 MCP / Tool System ✅（`81fd9b4`）
 - Phase 06 Multimodal / VLM ✅（`e486ee3`）
+- Phase 07 Image Generation + Critic ✅（`c4c5965`）
 
-**当前 TODO：Phase 7 Image Generation + Critic**（下一步就做这个）：
-- [ ] P7.1 图像生成 Provider 抽象（ComfyUI/diffusers/云端，MVP 用 mock Provider）+ `ImageOperator.execute` 生成图片（§13）
-- [ ] P7.2 Image Agent（Prompt 生成）
-- [ ] P7.3 Critic Agent（VLM 输出 `{score, passed, suggestions}`）+ refine 循环（复用 Phase 4 `critic_route`）
-- [ ] P7.4 集成测试（生成图 → Critic 评分 → 自动 refine，有上限）
-- [ ] P7.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 8 Memory + RAG**（下一步就做这个）：
+- [ ] P8.1 RAG 管道：loader（读文档）+ splitter（分块，§12）
+- [ ] P8.2 Embedder 抽象（embedding）+ 向量存储（MVP 内存，Qdrant 后置）
+- [ ] P8.3 Retriever（向量检索）+ 暴露为 MCP 工具 `knowledge_search`
+- [ ] P8.4 短期/长期记忆抽象（内存实现，§11）
+- [ ] P8.5 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §13 + `docs/phases/phase-06-summary.md`，把 Phase 7 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §11/§12 + `docs/phases/phase-07-summary.md`，把 Phase 8 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
 
 ---
 
