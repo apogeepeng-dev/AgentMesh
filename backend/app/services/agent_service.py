@@ -14,6 +14,7 @@ from typing import Any
 from app.dao.entities import StoredEvent, Task, TaskStatus
 from app.dao.factory import DAOFactory
 from app.dao.repositories import EventStore, TaskRepository
+from app.observability.trace import Trace, build_trace
 from app.operators.noop import NoopOperator
 from app.runtime.core.agent import Agent
 from app.runtime.core.execution_controller import AgentStatus
@@ -160,6 +161,14 @@ class AgentService:
 
     async def replay(self, task_id: str, after_seq: int = 0) -> list[StoredEvent]:
         return await self.dao.event_store().get_events(task_id, after_seq)
+
+    async def get_trace(self, task_id: str) -> Trace | None:
+        """把某任务的持久化事件聚合成结构化 Trace（§14）。"""
+        task = await self.dao.task_repository().get(task_id)
+        if task is None:
+            return None
+        events = await self.dao.event_store().get_events(task_id)
+        return build_trace(task_id, events, model_id=task.model_id)
 
     def _build_agent(self, task: Task) -> Agent:
         model = resolve_model(task.model_id)
