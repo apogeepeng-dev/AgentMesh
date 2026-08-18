@@ -6,7 +6,7 @@ Agent 内部事件通过全局 EventBus 统一对外流式输出（执行层与�
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any
 
 from app.runtime.core.agent import Agent
@@ -45,10 +45,11 @@ class AgentRuntime:
         )
 
 
-def wrap_agent(
-    runtime: AgentRuntime, agent_type: str
-) -> Callable[[WorkflowState], Awaitable[dict[str, Any]]]:
-    """节点薄壳：跑一个 Runtime Agent，事件桥接到全局流，结果写回 state。"""
+def wrap_agent(runtime: AgentRuntime, agent_type: str) -> Any:
+    """节点薄壳：跑一个 Runtime Agent，事件桥接到全局流，结果写回 state。
+
+    返回 langgraph 节点函数；返回类型用 Any 规避 langgraph 1.x 的复杂泛型。
+    """
 
     async def node(state: WorkflowState) -> dict[str, Any]:
         agent = runtime.create_agent(agent_type)
