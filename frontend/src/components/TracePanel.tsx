@@ -1,30 +1,41 @@
-export default function TracePanel() {
+import type { TraceEvent } from '../lib/sse'
+
+interface Props {
+  events: TraceEvent[]
+}
+
+function badgeClass(type: string): string {
+  if (type === 'tool_call' || type === 'tool_result') return 'tool'
+  if (type === 'final_answer') return 'final'
+  if (type === 'approval') return 'approval'
+  return ''
+}
+
+function summarize(e: TraceEvent): string {
+  const d = e.data
+  if (e.type === 'tool_call') return `${String(d.name ?? '')} ${JSON.stringify(d.arguments ?? {})}`
+  if (e.type === 'tool_result') {
+    return d.error ? `error: ${String(d.error)}` : `ok: ${String(d.result ?? '')}`
+  }
+  if (e.type === 'final_answer' || e.type === 'user_message') return String(d.content ?? '')
+  if (e.type === 'assistant_message') {
+    const content = d.content
+    return typeof content === 'string' ? content : '（思考/工具调用）'
+  }
+  return JSON.stringify(d)
+}
+
+export default function TracePanel({ events }: Props) {
   return (
     <>
       <div className="panel-title">实时 Trace</div>
       <div className="trace">
-        <div className="event">
-          <span className="badge tool">tool_call</span>
-          <div className="body">generate_image {'{prompt: "cyberpunk cat"}'}</div>
-        </div>
-        <div className="event">
-          <span className="badge final">final_answer</span>
-          <div className="body">✅ 图片已生成</div>
-        </div>
-      </div>
-      <div className="summary">
-        <div className="metric">
-          <div className="v">3.2s</div>
-          <div className="k">latency</div>
-        </div>
-        <div className="metric">
-          <div className="v">1,240</div>
-          <div className="k">tokens</div>
-        </div>
-        <div className="metric">
-          <div className="v">$0.004</div>
-          <div className="k">cost</div>
-        </div>
+        {events.map((e) => (
+          <div key={e.id} className="event">
+            <span className={`badge ${badgeClass(e.type)}`}>{e.type}</span>
+            <div className="body">{summarize(e)}</div>
+          </div>
+        ))}
       </div>
     </>
   )
