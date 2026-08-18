@@ -22,15 +22,16 @@
 - Phase 08 Memory + RAG ✅（`3c115b2`）
 - Phase 09 Observability ✅（`79bde6e`）
 - Phase 10 Auth / RBAC / Security ✅（`1be3cd7`）
+- Phase 11 Frontend ✅（`d7566a9`）
 
-**当前 TODO：Phase 11 Frontend**（下一步就做这个）：
-- [ ] P11.1 UI 设计稿（`ui-ux-pro-max` 技能产出，参考 UI-TARS Desktop 风格）+ 设计 tokens
-- [ ] P11.2 React + TS + Vite 项目骨架 + 布局（聊天 + 实时 Trace 骨架）
-- [ ] P11.3 Chat 页面（创建任务 + SSE 实时事件流）
-- [ ] P11.4 Trace / 审批 / 图预览页面
-- [ ] P11.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 12 Docker / Deployment**（下一步就做这个）：
+- [ ] P12.1 backend Dockerfile + frontend Dockerfile（多阶段构建）
+- [ ] P12.2 docker-compose.yml（api / frontend / postgres / redis / nginx，qdrant/comfyui 可选）
+- [ ] P12.3 nginx 反向代理（SSE 需 `proxy_buffering off`）+ 健康检查
+- [ ] P12.4 env 模板 + `docker compose up` 一键起验证
+- [ ] P12.5 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §22 Phase 11 + §4（UI-TARS 借鉴点）+ `docs/phases/phase-10-summary.md`；按 BUILD_RULES §5「UI 设计参考 UI-TARS 风格 + 用 `ui-ux-pro-max` 技能」**先出设计稿，再写代码**。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §27 + `docs/phases/phase-11-summary.md`，把 Phase 12 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→实现→验证→提交）。
 
 ---
 
