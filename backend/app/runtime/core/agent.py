@@ -94,8 +94,9 @@ class Agent:
         request = self.engine.prepare_request(messages, tools, self._base_params())
         response = await self.client.chat(request)
         parsed = self.engine.parse_model_response(response)
+        usage = response.get("usage")  # OpenAI 格式 {"prompt_tokens", "completion_tokens", ...}
         self.event_stream.create_event(
-            EventType.ASSISTANT_MESSAGE, self._assistant_data(parsed)
+            EventType.ASSISTANT_MESSAGE, self._assistant_data(parsed, usage)
         )
         return parsed
 
@@ -114,7 +115,9 @@ class Agent:
         }
 
     @staticmethod
-    def _assistant_data(parsed: ParsedModelResponse) -> dict[str, Any]:
+    def _assistant_data(
+        parsed: ParsedModelResponse, usage: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         return {
             "content": parsed.content,
             "reasoning_content": parsed.reasoning_content,
@@ -123,4 +126,5 @@ class Agent:
                 for tc in parsed.tool_calls
             ],
             "finish_reason": parsed.finish_reason,
+            "usage": usage,
         }
