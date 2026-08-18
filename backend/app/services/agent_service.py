@@ -144,6 +144,12 @@ class AgentService:
         await self.dao.task_repository().create(task)
         return task
 
+    async def get_task(self, task_id: str) -> Task | None:
+        return await self.dao.task_repository().get(task_id)
+
+    async def list_tasks(self, session_id: str | None = None) -> list[Task]:
+        return await self.dao.task_repository().list(session_id)
+
     async def run_task(self, task_id: str) -> Task:
         task = await self.dao.task_repository().get(task_id)
         if task is None:
