@@ -7,6 +7,26 @@
 
 ---
 
+## 🚩 当前进度与下一步（下次从这里继续，无需检索历史）
+
+> 本区域是跨会话续接的**唯一入口**：每次阶段收尾都更新它，让 agent 直接读这里就知道做到哪、下一步做什么。
+
+**已完成**：
+- Phase 01 项目骨架 ✅（`8167948`）
+- Phase 02 Agent Runtime ✅（`009e29d`）
+- Phase 03 FastAPI Backend ✅（`fe107f5`）
+
+**当前 TODO：Phase 4 LangGraph Multi-Agent**（下一步就做这个）：
+- [ ] P4.1 引入 `langgraph` 依赖 + `WorkflowState`（任务目标/子任务/refine 计数/产物）
+- [ ] P4.2 节点薄壳 `wrap_agent`（把 Runtime Agent 包成 LangGraph 节点）+ Agent 事件桥接到全局流
+- [ ] P4.3 orchestrator 图 + 路由（planner → supervisor_route → research/vision/image → critic → critic_route：refine 回边 / finalize）
+- [ ] P4.4 checkpointer（内存先跑通，PG 后置）+ 集成测试（图跑通 Planner→…→Final，refine 有上限）
+- [ ] P4.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §6/§7/§19.6 + `docs/phases/phase-03-summary.md`，把 Phase 4 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+
+---
+
 ## 0. 文档关系
 
 | 文档 | 回答 | 何时用 |
@@ -65,6 +85,9 @@
 ```markdown
 # Phase NN 总结
 
+## 与前一阶段的承接（承上）
+- 前一阶段产出了什么、本阶段在此之上新增了什么模块/能力
+
 ## 完成内容
 - 新建文件清单（相对路径 + 一句话职责）
 - 关键接口 / 类签名
@@ -78,6 +101,9 @@
 ## 数据流（本阶段视角）
 - 谁调用谁、数据如何流动（可配 mermaid）
 
+## 当前不足（启下）
+- 本阶段尚未完成 / 做得不够的部分，下一阶段将解决
+
 ## 下一步
 - 下一阶段入口 + 前置依赖是否就绪
 ```
@@ -90,6 +116,7 @@
 2. **数据流向**：输入 → 处理 → 输出，谁调用谁、数据如何在模块间流动（用 mermaid 时序图/流程图标注）。
 3. **技术栈 / 框架发挥的作用**：明确本模块用到的每个技术（FastAPI / LangGraph / MCP / pydantic / asyncio / Redis / PostgreSQL / Qdrant / Playwright / ComfyUI / SSE 等）**在这里承担什么角色、为什么选它、没有它会怎样、换成别的会失去什么**。
 4. **关键代码路径**：指向具体文件 / 函数 / 类。
+5. **承上启下**：开头说明与前一阶段的承接，结尾指出本阶段不足与下一阶段方向。
 
 > dev-mentor 的产物是**独立讲解文档**，与代码同存于 `docs/phases/`，作为面试复习与"我懂这行代码为什么这么写"的证据。
 
@@ -107,6 +134,15 @@ docs/
     ├── phase-02-dev-mentor.md
     └── ...
 ```
+
+### 3.4 阶段收尾清单（更新 BUILD_RULES + 承上启下）
+
+每阶段结束后，除 §3.1/§3.2 外，还要：
+
+1. **更新本文件顶部「🚩 当前进度与下一步」**：标记当前阶段已完成（含 commit），列出下一阶段 todo 增量清单，写明"下一步做什么"。
+2. **确保 phase 文档承上启下**：开头承接前一阶段，结尾指出不足 + 下一阶段将解决什么。
+
+> 目的：让用户下次直接说"生成项目"时，agent 读 BUILD_RULES 顶部即可续接，无需检索历史 transcript。
 
 ---
 
