@@ -14,6 +14,7 @@ from typing import Any
 from app.dao.entities import StoredEvent, Task, TaskStatus
 from app.dao.factory import DAOFactory
 from app.dao.repositories import EventStore, TaskRepository
+from app.operators.noop import NoopOperator
 from app.runtime.core.agent import Agent
 from app.runtime.core.execution_controller import AgentStatus
 from app.runtime.event.bus import EventStreamProcessor, is_streaming_event_type
@@ -21,7 +22,7 @@ from app.runtime.event.events import BaseEvent
 from app.runtime.model.base import AgentModel
 from app.runtime.model.client import ModelClient
 from app.runtime.model.resolver import create_client, resolve_model
-from app.runtime.operator.base import Action, ActionResult, Observation, Operator
+from app.runtime.operator.base import Operator
 from app.runtime.tool.registry import ToolManager
 
 DEFAULT_INSTRUCTIONS = "你是 AgentMesh 的智能助手，请根据用户目标逐步完成任务。"
@@ -36,18 +37,6 @@ def _to_task_status(status: AgentStatus) -> TaskStatus:
             return TaskStatus.ERROR
         case _:
             return TaskStatus.FINISHED
-
-
-class _NoopOperator(Operator):
-    """占位执行环境：Phase 3 尚无真实浏览器/电脑环境（Phase 10 接入）。"""
-
-    name = "noop"
-
-    async def observe(self) -> Observation:
-        return Observation(type="text", content="")
-
-    async def execute(self, action: Action) -> ActionResult:
-        return ActionResult(success=True)
 
 
 class AgentSession:
@@ -128,7 +117,7 @@ class AgentService:
         self,
         dao_factory: DAOFactory,
         client_factory: Callable[[AgentModel], ModelClient] = create_client,
-        operator_factory: Callable[[], Operator] = _NoopOperator,
+        operator_factory: Callable[[], Operator] = NoopOperator,
         instructions: str = DEFAULT_INSTRUCTIONS,
     ) -> None:
         self.dao = dao_factory
