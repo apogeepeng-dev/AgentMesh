@@ -1,0 +1,83 @@
+"""工具执行生命周期（ToolProcessor，对应 PROJECT_PLAN §9.2）。
+
+从 Agent 主循环里抽出的工具执行器，贯穿完整生命周期：
+发 tool_call 事件 → on_before → 执行（可选超时）→ on_after / on_error → 发 tool_result 事件。
+事件即追踪：每次调用都留下 tool_call/tool_result 两条事件（含耗时/结果）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from app.runtime.event.bus import EventStreamProcessor
+from app.runtime.event.events import EventType
+from app.runtime.tool.base import ToolCall, ToolResult
+from app.runtime.tool.registry import ToolManager
+
+OnBefore = Callable[[ToolCall], Awaitable[None]]
+OnAfter = Callable[[ToolCall, ToolResult], Awaitable[None]]
+
+
+class ToolProcessor:
+    """执行一批工具调用，把生命周期 hook 与事件追踪串起来。"""
+
+    def __init__(
+        self,
+        tool_manager: ToolManager,
+        event_stream: EventStreamProcessor,
+        timeout_seconds: float | None = None,
+        on_before: OnBefore | None = None,
+        on_after: OnAfter | None = None,
+        on_error: OnAfter | None = None,
+    ) -> None:
+        self.tool_manager = tool_manager
+        self.event_stream = event_stream
+        self.timeout_seconds = timeout_seconds
+        self.on_before = on_before
+        self.on_after = on_after
+        self.on_error = on_error
+
+    async def process_tool_calls(self, tool_calls: list[ToolCall]) -> list[ToolResult]:
+        results: list[ToolResult] = []
+        for call in tool_calls:
+            self.event_stream.create_event(
+                EventType.TOOL_CALL,
+                {"id": call.id, "name": call.name, "arguments": call.arguments},
+            )
+            if self.on_before is not None:
+                await self.on_before(call)
+            result = await self._execute(call)
+            if result.error is not None and self.on_error is not None:
+                await self.on_error(call, result)
+            elif self.on_after is not None:
+                await self.on_after(call, result)
+            self.event_stream.create_event(
+                EventType.TOOL_RESULT, self._result_data(result)
+            )
+            results.append(result)
+        return results
+
+    async def _execute(self, call: ToolCall) -> ToolResult:
+        if self.timeout_seconds is None:
+            return await self.tool_manager.execute(call)
+        try:
+            return await asyncio.wait_for(
+                self.tool_manager.execute(call), timeout=self.timeout_seconds
+            )
+        except TimeoutError:
+            return ToolResult(
+                tool_call_id=call.id,
+                name=call.name,
+                error=f"Tool '{call.name}' timed out after {self.timeout_seconds}s",
+            )
+
+    @staticmethod
+    def _result_data(result: ToolResult) -> dict[str, Any]:
+        return {
+            "tool_call_id": result.tool_call_id,
+            "name": result.name,
+            "result": result.result,
+            "error": result.error,
+        }

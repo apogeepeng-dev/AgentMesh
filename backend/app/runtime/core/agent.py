@@ -17,9 +17,10 @@ from app.runtime.memory.message_history import MessageHistory
 from app.runtime.model.base import AgentModel
 from app.runtime.model.client import ModelClient
 from app.runtime.operator.base import Action, Observation, Operator
-from app.runtime.tool.base import ToolCall, ToolResult
+from app.runtime.tool.base import ToolCall
 from app.runtime.tool.engine import ToolCallEngineType, create_tool_call_engine
 from app.runtime.tool.engine.base import ParsedModelResponse, ToolCallEngine
+from app.runtime.tool.processor import ToolProcessor
 from app.runtime.tool.registry import ToolManager
 
 
@@ -47,6 +48,7 @@ class Agent:
         self.engine: ToolCallEngine = create_tool_call_engine(engine_type)
         self.controller = ExecutionController()
         self.message_history = MessageHistory(event_stream)
+        self.tool_processor = ToolProcessor(self.tool_manager, self.event_stream)
 
     async def run(self, user_message: str) -> str:
         """执行一次完整循环，返回最终回答。"""
@@ -98,15 +100,7 @@ class Agent:
         return parsed
 
     async def _act_on_tools(self, tool_calls: list[ToolCall]) -> None:
-        for tool_call in tool_calls:
-            self.event_stream.create_event(
-                EventType.TOOL_CALL,
-                {"id": tool_call.id, "name": tool_call.name, "arguments": tool_call.arguments},
-            )
-            result = await self.tool_manager.execute(tool_call)
-            self.event_stream.create_event(
-                EventType.TOOL_RESULT, self._tool_result_data(result)
-            )
+        await self.tool_processor.process_tool_calls(tool_calls)
 
     def _base_params(self) -> dict[str, Any]:
         return {"model": self.model.id, **self.model.params}
@@ -129,13 +123,4 @@ class Agent:
                 for tc in parsed.tool_calls
             ],
             "finish_reason": parsed.finish_reason,
-        }
-
-    @staticmethod
-    def _tool_result_data(result: ToolResult) -> dict[str, Any]:
-        return {
-            "tool_call_id": result.tool_call_id,
-            "name": result.name,
-            "result": result.result,
-            "error": result.error,
         }
