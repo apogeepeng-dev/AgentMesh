@@ -16,15 +16,16 @@
 - Phase 02 Agent Runtime ✅（`009e29d`）
 - Phase 03 FastAPI Backend ✅（`fe107f5`）
 - Phase 04 LangGraph Multi-Agent ✅（`9b350eb`）
+- Phase 05 MCP / Tool System ✅（`81fd9b4`）
 
-**当前 TODO：Phase 5 MCP / Tool System**（下一步就做这个）：
-- [ ] P5.1 `MCPClient`（封装官方 `mcp` Python SDK，多 transport：stdio/SSE/HTTP）+ 连接后 `list_tools()` 注入 ToolManager
-- [ ] P5.2 抽取 `ToolProcessor`（执行生命周期：参数校验 → on_before → 执行 → on_after/on_error → 发 tool_call/tool_result 事件）+ 超时/重试/追踪
-- [ ] P5.3 `ToolManager` 权限 + 工具白名单 + 高危工具 `requires_approval`
-- [ ] P5.4 内置 MCP server（MVP 先做一个，如 filesystem）+ MCP 工具被发现、调用、追踪
-- [ ] P5.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 6 Multimodal / VLM**（下一步就做这个）：
+- [ ] P6.1 Model 支持 image content（多模态消息构建，图片 base64 内联；复用 Phase 2 的 `ContentPart`/`ImageContentPart`）
+- [ ] P6.2 Vision Agent（图片理解 / OCR，走 VLM 模型）
+- [ ] P6.3 `ImageOperator.observe` 返回截图（真实环境观察）
+- [ ] P6.4 内置 MCP server 扩展（browser 用 Playwright / filesystem，§9.4）
+- [ ] P6.5 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §9 + `docs/phases/phase-04-summary.md`，把 Phase 5 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §7.1/§10/§22 Phase 6 + `docs/phases/phase-05-summary.md`，把 Phase 6 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
 
 ---
 
