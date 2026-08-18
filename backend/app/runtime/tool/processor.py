@@ -31,6 +31,7 @@ class ToolProcessor:
         on_before: OnBefore | None = None,
         on_after: OnAfter | None = None,
         on_error: OnAfter | None = None,
+        approval_gate: Callable[[str], Awaitable[bool]] | None = None,
     ) -> None:
         self.tool_manager = tool_manager
         self.event_stream = event_stream
@@ -38,6 +39,8 @@ class ToolProcessor:
         self.on_before = on_before
         self.on_after = on_after
         self.on_error = on_error
+        # 高危工具审批门：返回 True 表示"已批准可执行"（未配置则默认拒绝高危工具）
+        self.approval_gate = approval_gate
 
     async def process_tool_calls(self, tool_calls: list[ToolCall]) -> list[ToolResult]:
         results: list[ToolResult] = []
@@ -60,6 +63,12 @@ class ToolProcessor:
         return results
 
     async def _execute(self, call: ToolCall) -> ToolResult:
+        if self.tool_manager.requires_approval(call.name):
+            allowed = await self.approval_gate(call.name) if self.approval_gate else False
+            if not allowed:
+                return ToolResult(
+                    tool_call_id=call.id, name=call.name, error="需要人工审批"
+                )
         if self.timeout_seconds is None:
             return await self.tool_manager.execute(call)
         try:

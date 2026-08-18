@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt.exceptions import PyJWTError
 
+from app.auth.approvals import ApprovalService, ApprovalStore, InMemoryApprovalStore
 from app.auth.service import AuthService
 from app.auth.users import InMemoryUserStore, User, UserRole, UserStore
 from app.core.config import get_settings
@@ -24,6 +25,16 @@ def get_user_store() -> UserStore:
 @lru_cache
 def get_auth_service() -> AuthService:
     return AuthService(get_user_store(), secret_key=get_settings().secret_key)
+
+
+@lru_cache
+def get_approval_store() -> ApprovalStore:
+    return InMemoryApprovalStore()
+
+
+@lru_cache
+def get_approval_service() -> ApprovalService:
+    return ApprovalService(get_approval_store())
 
 
 async def get_current_user(
