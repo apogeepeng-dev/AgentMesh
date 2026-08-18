@@ -1,5 +1,7 @@
-"""Agent 子类与工厂（对应 PROJECT_PLAN §18/§7.1）。
+"""Agent 子类与工厂（对应 PROJECT_PLAN §18/§7.1）。"""
 
-Phase 6 先落 Vision Agent 工厂；其余 Agent（Planner/Research/Image/Critic）
-随 Phase 6/7 逐步接入真实能力。
-"""
+from app.agents.critic import build_critic_agent
+from app.agents.image import build_image_agent
+from app.agents.vision import build_vision_agent
+
+__all__ = ["build_critic_agent", "build_image_agent", "build_vision_agent"]
