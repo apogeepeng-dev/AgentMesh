@@ -21,15 +21,16 @@
 - Phase 07 Image Generation + Critic ✅（`c4c5965`）
 - Phase 08 Memory + RAG ✅（`3c115b2`）
 - Phase 09 Observability ✅（`79bde6e`）
+- Phase 10 Auth / RBAC / Security ✅（`1be3cd7`）
 
-**当前 TODO：Phase 10 Auth / RBAC / Security**（下一步就做这个）：
-- [ ] P10.1 JWT 认证（access/refresh + bcrypt 密码哈希 + 注册/登录）
-- [ ] P10.2 RBAC（user/admin 两级 + 权限依赖注入）
-- [ ] P10.3 高危工具审批（`requires_approval` 接入 HITL：暂停→审批→恢复/拒绝，Phase 5 已埋标记）
-- [ ] P10.4 限流（内存令牌桶，Redis 后置）
-- [ ] P10.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 11 Frontend**（下一步就做这个）：
+- [ ] P11.1 UI 设计稿（`ui-ux-pro-max` 技能产出，参考 UI-TARS Desktop 风格）+ 设计 tokens
+- [ ] P11.2 React + TS + Vite 项目骨架 + 布局（聊天 + 实时 Trace 骨架）
+- [ ] P11.3 Chat 页面（创建任务 + SSE 实时事件流）
+- [ ] P11.4 Trace / 审批 / 图预览页面
+- [ ] P11.5 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §15 + `docs/phases/phase-09-summary.md`，把 Phase 10 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §22 Phase 11 + §4（UI-TARS 借鉴点）+ `docs/phases/phase-10-summary.md`；按 BUILD_RULES §5「UI 设计参考 UI-TARS 风格 + 用 `ui-ux-pro-max` 技能」**先出设计稿，再写代码**。
 
 ---
 
