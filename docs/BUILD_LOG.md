@@ -11,3 +11,4 @@
 | Phase 05 MCP/Tool | ✅ 完成 | `81fd9b4` | MCPClient 契约 + stdio 真实 SDK + MCP→Tool 转换 + ToolProcessor 抽取 + 白名单/审批标记（87 测试） |
 | Phase 06 Multimodal/VLM | ✅ 完成 | `e486ee3` | 图片→data URL + ImageOperator.observe + Vision Agent 工厂；图片输入→VLM 输出（93 测试） |
 | Phase 07 Image Gen + Critic | ✅ 完成 | `c4c5965` | ImageProvider 抽象 + ImageOperator 生成 + Image/Critic Agent + refine 闭环；生成→评分→返工（101 测试） |
+| Phase 08 Memory + RAG | ✅ 完成 | `3c115b2` | RAG 管道（loader/splitter/embedder/vector_store/retriever）+ knowledge_search 工具；文档入库→检索→Agent 引用（109 测试） |

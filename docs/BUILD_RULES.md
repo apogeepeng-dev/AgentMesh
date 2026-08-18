@@ -19,15 +19,15 @@
 - Phase 05 MCP / Tool System ✅（`81fd9b4`）
 - Phase 06 Multimodal / VLM ✅（`e486ee3`）
 - Phase 07 Image Generation + Critic ✅（`c4c5965`）
+- Phase 08 Memory + RAG ✅（`3c115b2`）
 
-**当前 TODO：Phase 8 Memory + RAG**（下一步就做这个）：
-- [ ] P8.1 RAG 管道：loader（读文档）+ splitter（分块，§12）
-- [ ] P8.2 Embedder 抽象（embedding）+ 向量存储（MVP 内存，Qdrant 后置）
-- [ ] P8.3 Retriever（向量检索）+ 暴露为 MCP 工具 `knowledge_search`
-- [ ] P8.4 短期/长期记忆抽象（内存实现，§11）
-- [ ] P8.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 9 Observability**（下一步就做这个）：
+- [ ] P9.1 `TraceStore`（结构化 Trace 持久化 + 按 task 查询，MVP 内存/复用 dao `EventStore`）
+- [ ] P9.2 usage/cost 统计（从事件流派生：模型 usage + 单价表 + 累加）
+- [ ] P9.3 Trace 查询 API（`GET /api/traces/{task_id}`）+ 事件回放（§14）
+- [ ] P9.4 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §11/§12 + `docs/phases/phase-07-summary.md`，把 Phase 8 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §14 + `docs/phases/phase-08-summary.md`，把 Phase 9 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
 
 ---
 
