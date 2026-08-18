@@ -21,6 +21,41 @@ export async function runTask(taskId: string): Promise<void> {
   if (!res.ok) throw new Error(`启动任务失败：${res.status}`)
 }
 
+export interface Trace {
+  task_id: string
+  latency_ms: number | null
+  event_count: number
+  total_prompt_tokens: number
+  total_completion_tokens: number
+  total_cost: number
+}
+
+export async function getTrace(taskId: string): Promise<Trace> {
+  const res = await fetch(`/api/traces/${taskId}`)
+  if (!res.ok) throw new Error(`获取 Trace 失败：${res.status}`)
+  return res.json()
+}
+
+export interface Approval {
+  id: string
+  tool_name: string
+  status: string
+}
+
+export async function listApprovals(): Promise<Approval[]> {
+  const res = await fetch('/api/approvals')
+  if (!res.ok) return []
+  return res.json()
+}
+
+export async function approveApproval(id: string): Promise<void> {
+  await fetch(`/api/approvals/${id}/approve`, { method: 'POST' })
+}
+
+export async function denyApproval(id: string): Promise<void> {
+  await fetch(`/api/approvals/${id}/deny`, { method: 'POST' })
+}
+
 /** 通过 GET 流式读取任务事件，逐条回调。 */
 export async function streamEvents(
   taskId: string,

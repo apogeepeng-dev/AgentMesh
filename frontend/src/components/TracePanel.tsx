@@ -1,4 +1,5 @@
 import type { TraceEvent } from '../lib/sse'
+import { isImageDataUrl } from '../lib/format'
 
 interface Props {
   events: TraceEvent[]
@@ -33,7 +34,12 @@ export default function TracePanel({ events }: Props) {
         {events.map((e) => (
           <div key={e.id} className="event">
             <span className={`badge ${badgeClass(e.type)}`}>{e.type}</span>
-            <div className="body">{summarize(e)}</div>
+            <div className="body">
+              {summarize(e)}
+              {isImageDataUrl(e.data.content) && (
+                <img className="thumb" src={e.data.content} alt="环境截图" />
+              )}
+            </div>
           </div>
         ))}
       </div>
