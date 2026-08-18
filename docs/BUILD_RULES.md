@@ -17,15 +17,16 @@
 - Phase 03 FastAPI Backend ✅（`fe107f5`）
 - Phase 04 LangGraph Multi-Agent ✅（`9b350eb`）
 - Phase 05 MCP / Tool System ✅（`81fd9b4`）
+- Phase 06 Multimodal / VLM ✅（`e486ee3`）
 
-**当前 TODO：Phase 6 Multimodal / VLM**（下一步就做这个）：
-- [ ] P6.1 Model 支持 image content（多模态消息构建，图片 base64 内联；复用 Phase 2 的 `ContentPart`/`ImageContentPart`）
-- [ ] P6.2 Vision Agent（图片理解 / OCR，走 VLM 模型）
-- [ ] P6.3 `ImageOperator.observe` 返回截图（真实环境观察）
-- [ ] P6.4 内置 MCP server 扩展（browser 用 Playwright / filesystem，§9.4）
-- [ ] P6.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 7 Image Generation + Critic**（下一步就做这个）：
+- [ ] P7.1 图像生成 Provider 抽象（ComfyUI/diffusers/云端，MVP 用 mock Provider）+ `ImageOperator.execute` 生成图片（§13）
+- [ ] P7.2 Image Agent（Prompt 生成）
+- [ ] P7.3 Critic Agent（VLM 输出 `{score, passed, suggestions}`）+ refine 循环（复用 Phase 4 `critic_route`）
+- [ ] P7.4 集成测试（生成图 → Critic 评分 → 自动 refine，有上限）
+- [ ] P7.5 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §7.1/§10/§22 Phase 6 + `docs/phases/phase-05-summary.md`，把 Phase 6 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §13 + `docs/phases/phase-06-summary.md`，把 Phase 7 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
 
 ---
 

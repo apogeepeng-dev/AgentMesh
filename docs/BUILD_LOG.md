@@ -9,3 +9,4 @@
 | Phase 03 FastAPI Backend | ✅ 完成 | `fe107f5` | OpenAI 兼容客户端落地 + Repository/DAOFactory + AgentSession 会话包装器 + REST/SSE/事件回放；httpx ASGITransport 端到端验证（69 测试） |
 | Phase 04 LangGraph Multi-Agent | ✅ 完成 | `9b350eb` | 编排/执行分离：wrap_agent 节点薄壳 + supervisor/critic 路由 + refine 上限 + MemorySaver；事件桥接全局流（77 测试） |
 | Phase 05 MCP/Tool | ✅ 完成 | `81fd9b4` | MCPClient 契约 + stdio 真实 SDK + MCP→Tool 转换 + ToolProcessor 抽取 + 白名单/审批标记（87 测试） |
+| Phase 06 Multimodal/VLM | ✅ 完成 | `e486ee3` | 图片→data URL + ImageOperator.observe + Vision Agent 工厂；图片输入→VLM 输出（93 测试） |
