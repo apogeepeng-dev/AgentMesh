@@ -20,14 +20,16 @@
 - Phase 06 Multimodal / VLM ✅（`e486ee3`）
 - Phase 07 Image Generation + Critic ✅（`c4c5965`）
 - Phase 08 Memory + RAG ✅（`3c115b2`）
+- Phase 09 Observability ✅（`79bde6e`）
 
-**当前 TODO：Phase 9 Observability**（下一步就做这个）：
-- [ ] P9.1 `TraceStore`（结构化 Trace 持久化 + 按 task 查询，MVP 内存/复用 dao `EventStore`）
-- [ ] P9.2 usage/cost 统计（从事件流派生：模型 usage + 单价表 + 累加）
-- [ ] P9.3 Trace 查询 API（`GET /api/traces/{task_id}`）+ 事件回放（§14）
-- [ ] P9.4 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 10 Auth / RBAC / Security**（下一步就做这个）：
+- [ ] P10.1 JWT 认证（access/refresh + bcrypt 密码哈希 + 注册/登录）
+- [ ] P10.2 RBAC（user/admin 两级 + 权限依赖注入）
+- [ ] P10.3 高危工具审批（`requires_approval` 接入 HITL：暂停→审批→恢复/拒绝，Phase 5 已埋标记）
+- [ ] P10.4 限流（内存令牌桶，Redis 后置）
+- [ ] P10.5 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §14 + `docs/phases/phase-08-summary.md`，把 Phase 9 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §15 + `docs/phases/phase-09-summary.md`，把 Phase 10 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
 
 ---
 
