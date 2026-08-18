@@ -15,15 +15,16 @@
 - Phase 01 项目骨架 ✅（`8167948`）
 - Phase 02 Agent Runtime ✅（`009e29d`）
 - Phase 03 FastAPI Backend ✅（`fe107f5`）
+- Phase 04 LangGraph Multi-Agent ✅（`9b350eb`）
 
-**当前 TODO：Phase 4 LangGraph Multi-Agent**（下一步就做这个）：
-- [ ] P4.1 引入 `langgraph` 依赖 + `WorkflowState`（任务目标/子任务/refine 计数/产物）
-- [ ] P4.2 节点薄壳 `wrap_agent`（把 Runtime Agent 包成 LangGraph 节点）+ Agent 事件桥接到全局流
-- [ ] P4.3 orchestrator 图 + 路由（planner → supervisor_route → research/vision/image → critic → critic_route：refine 回边 / finalize）
-- [ ] P4.4 checkpointer（内存先跑通，PG 后置）+ 集成测试（图跑通 Planner→…→Final，refine 有上限）
-- [ ] P4.5 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 5 MCP / Tool System**（下一步就做这个）：
+- [ ] P5.1 `MCPClient`（封装官方 `mcp` Python SDK，多 transport：stdio/SSE/HTTP）+ 连接后 `list_tools()` 注入 ToolManager
+- [ ] P5.2 抽取 `ToolProcessor`（执行生命周期：参数校验 → on_before → 执行 → on_after/on_error → 发 tool_call/tool_result 事件）+ 超时/重试/追踪
+- [ ] P5.3 `ToolManager` 权限 + 工具白名单 + 高危工具 `requires_approval`
+- [ ] P5.4 内置 MCP server（MVP 先做一个，如 filesystem）+ MCP 工具被发现、调用、追踪
+- [ ] P5.5 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §6/§7/§19.6 + `docs/phases/phase-03-summary.md`，把 Phase 4 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §9 + `docs/phases/phase-04-summary.md`，把 Phase 5 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→契约→实现→测试→验证→提交）。
 
 ---
 
