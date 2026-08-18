@@ -30,6 +30,11 @@ class ImageOperator(Operator):
         self._provider = provider
         self._generated: bytes | None = None
 
+    @property
+    def generated_image(self) -> bytes | None:
+        """最近一次生成的图片字节（未生成则为 None）。"""
+        return self._generated
+
     async def observe(self) -> Observation:
         if self._generated is not None:
             return Observation(
