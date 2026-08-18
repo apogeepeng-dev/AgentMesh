@@ -25,6 +25,11 @@ Listener = Callable[[BaseEvent], None]
 Unsubscribe = Callable[[], None]
 
 
+def is_streaming_event_type(event_type: EventType) -> bool:
+    """判断事件类型是否属于实时流（通常不持久化，只做前端推流）。"""
+    return event_type in _STREAMING_EVENT_TYPES
+
+
 def _make_unsubscribe(bucket: list[Listener], listener: Listener) -> Unsubscribe:
     """构造一个幂等的退订函数：重复调用不会报错。"""
 
