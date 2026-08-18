@@ -12,12 +12,21 @@ from app.runtime.tool.base import Tool, ToolCall, ToolResult
 class ToolManager:
     """维护工具注册表并执行工具。
 
-    关键设计：工具执行**永不抛异常**——错误被捕获并转成 ``ToolResult.error``，
-    这样 Agent 主循环不会因某个工具失败而崩溃，错误作为历史消息回传给模型让它自纠。
+    关键设计：
+    - 工具执行**永不抛异常**——错误被捕获并转成 ``ToolResult.error``，
+      这样 Agent 主循环不会因某个工具失败而崩溃，错误作为历史消息回传给模型让它自纠。
+    - 白名单（allowlist）在"发现"层过滤：``get_tools()`` 只返回允许的工具，
+      模型根本看不到、也调不到未授权工具。
+    - 高危工具标记 ``requires_approval``（Phase 10 接人工审批流）。
     """
 
-    def __init__(self, tools: Iterable[Tool] = ()) -> None:
+    def __init__(
+        self, tools: Iterable[Tool] = (), allowlist: Iterable[str] | None = None
+    ) -> None:
         self._tools: dict[str, Tool] = {}
+        self._allowlist: frozenset[str] | None = (
+            frozenset(allowlist) if allowlist is not None else None
+        )
         for tool in tools:
             self.add_tool(tool)
 
@@ -32,12 +41,20 @@ class ToolManager:
         return self._tools.get(name)
 
     def get_tools(self) -> list[Tool]:
-        """返回全部工具。"""
-        return list(self._tools.values())
+        """返回全部（白名单内的）工具。"""
+        tools = list(self._tools.values())
+        if self._allowlist is not None:
+            tools = [t for t in tools if t.name in self._allowlist]
+        return tools
 
     def get_tool_names(self) -> list[str]:
-        """返回全部工具名（用于给模型构建 tool schema 列表）。"""
-        return list(self._tools.keys())
+        """返回全部（白名单内的）工具名（用于给模型构建 tool schema 列表）。"""
+        return [t.name for t in self.get_tools()]
+
+    def requires_approval(self, name: str) -> bool:
+        """某工具是否为高危（需人工审批）。"""
+        tool = self._tools.get(name)
+        return tool.requires_approval if tool is not None else False
 
     async def execute(self, tool_call: ToolCall) -> ToolResult:
         """执行一次工具调用，结果（含错误）统一封装为 ToolResult。"""

@@ -25,6 +25,7 @@ class Tool:
     description: str
     parameters: dict[str, Any]  # 参数的 JSON Schema
     function: ToolFunction
+    requires_approval: bool = False  # 高危工具需人工审批（Phase 10 接入审批流）
 
 
 class ToolCall(BaseModel):
