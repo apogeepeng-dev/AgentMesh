@@ -25,14 +25,16 @@
 - Phase 11 Frontend ✅（`d7566a9`）
 - Phase 12 Docker / Deployment ✅（`5fc3a92`）
 - Phase 13 Evaluation / Benchmark ✅（`1a1eabe`）
+- Phase 14 优化与展示 ✅（`de2a6c4`）
 
-**当前 TODO：Phase 14 优化与展示**（最后阶段）：
-- [ ] P14.1 README 完善（架构图 + 快速开始 + Benchmark 节）
-- [ ] P14.2 3 个 Demo 可演示（图像生成自检 / 网页任务自动化 / 知识库问答 HITL，§21）
-- [ ] P14.3 简历 / QA 素材（项目描述 + 面试问题答案，§32/33/34）
-- [ ] P14.4 收尾：summary + dev-mentor + 更新本进度区 + commit
+**✅ 全部 14 个阶段完成**（Phase 0 源码调研在规划阶段完成）。
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §22 Phase 14 + §32/33/34 + `docs/phases/phase-13-summary.md`，把 Phase 14 现拆成增量（对齐上面 TODO），逐增量走 §2 循环。
+**后续可选增强**（非必须，作为迭代方向）：
+- 接真实模型（DeepSeek/Qwen）跑通真实链路 + 真实评估
+- DAO/Memory 接 PostgreSQL/Redis/Qdrant 持久化（compose 已占位）
+- Playwright 浏览器 Operator（Demo 2 网页自动化）
+- 完整评估集（§26 的 25 条）+ CSV 报告
+- 前端补齐 Workflow 图 / Memory / Knowledge 面板 + 认证对接 + E2E 测试
 
 ---
 

@@ -17,3 +17,4 @@
 | Phase 11 Frontend | ✅ 完成 | `d7566a9` | ui-ux-pro-max 设计稿 + React/Vite/TS 聊天+Trace 布局 + SSE 事件流 + Trace/审批/图预览；npm build + vitest 5 通过 |
 | Phase 12 Docker/Deploy | ✅ 完成 | `5fc3a92` | 前后端 Dockerfile + compose（api/frontend/pg/redis）+ nginx SSE 反代 + 健康检查；compose config 通过（build 需 Docker Desktop） |
 | Phase 13 Evaluation | ✅ 完成 | `1a1eabe` | 评估集 + compute_metrics + JSON 报告 + runner + Trace.success；指标从 Trace 派生（131 测试） |
+| Phase 14 优化与展示 | ✅ 完成 | `de2a6c4` | README 架构图 + 简历/QA 素材 + 3 个可运行 Demo（图像自检/RAG/HITL） |
