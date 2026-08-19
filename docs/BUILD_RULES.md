@@ -24,14 +24,15 @@
 - Phase 10 Auth / RBAC / Security ✅（`1be3cd7`）
 - Phase 11 Frontend ✅（`d7566a9`）
 - Phase 12 Docker / Deployment ✅（`5fc3a92`）
+- Phase 13 Evaluation / Benchmark ✅（`1a1eabe`）
 
-**当前 TODO：Phase 13 Evaluation / Benchmark**（下一步就做这个）：
-- [ ] P13.1 评估集（图像生成/网页/问答用例 + 加载器，§26）
-- [ ] P13.2 指标脚本（成功率/Critic 通过率/refine 次数/token/成本/延迟，从 Trace 派生）
-- [ ] P13.3 报告输出（JSON/CSV）+ 失败样例分析 → 写 README Benchmark 节
-- [ ] P13.4 收尾：summary + dev-mentor + 更新本进度区 + commit
+**当前 TODO：Phase 14 优化与展示**（最后阶段）：
+- [ ] P14.1 README 完善（架构图 + 快速开始 + Benchmark 节）
+- [ ] P14.2 3 个 Demo 可演示（图像生成自检 / 网页任务自动化 / 知识库问答 HITL，§21）
+- [ ] P14.3 简历 / QA 素材（项目描述 + 面试问题答案，§32/33/34）
+- [ ] P14.4 收尾：summary + dev-mentor + 更新本进度区 + commit
 
-**下一步动作**：先 `Read` `PROJECT_PLAN.md` §26 + `docs/phases/phase-12-summary.md`，把 Phase 13 现拆成增量（对齐上面 TODO），逐增量走 §2 循环（读→实现→测试→验证→提交）。
+**下一步动作**：先 `Read` `PROJECT_PLAN.md` §22 Phase 14 + §32/33/34 + `docs/phases/phase-13-summary.md`，把 Phase 14 现拆成增量（对齐上面 TODO），逐增量走 §2 循环。
 
 ---
 
