@@ -15,3 +15,4 @@
 | Phase 09 Observability | ✅ 完成 | `79bde6e` | usage 提取 + CostCalculator + build_trace + Trace 查询 API；事件→结构化 Trace（116 测试） |
 | Phase 10 Auth/RBAC | ✅ 完成 | `1be3cd7` | JWT + bcrypt + RBAC 依赖注入 + HITL 审批门 + 令牌桶限流；未授权拒绝/高危触发审批（127 测试） |
 | Phase 11 Frontend | ✅ 完成 | `d7566a9` | ui-ux-pro-max 设计稿 + React/Vite/TS 聊天+Trace 布局 + SSE 事件流 + Trace/审批/图预览；npm build + vitest 5 通过 |
+| Phase 12 Docker/Deploy | ✅ 完成 | `5fc3a92` | 前后端 Dockerfile + compose（api/frontend/pg/redis）+ nginx SSE 反代 + 健康检查；compose config 通过（build 需 Docker Desktop） |
