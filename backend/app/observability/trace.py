@@ -37,6 +37,7 @@ class Trace(BaseModel):
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_cost: float = 0.0
+    success: bool = False
 
 
 def build_trace(
@@ -88,4 +89,5 @@ def build_trace(
         total_prompt_tokens=total_prompt,
         total_completion_tokens=total_completion,
         total_cost=sum(c.cost for c in llm_calls),
+        success=any(e.type == "final_answer" for e in events),
     )
