@@ -31,6 +31,10 @@ _CJK = re.compile(r"[\u4e00-\u9fff]")
 
 DEFAULT_MAX_TOKENS = 400
 DEFAULT_MIN_TOKENS = 80
+# chunk 间重叠：**实测必需**。对照组显示，去掉定长切块的 50 字重叠后
+# Recall@5 从 0.2917 掉到 0.2083；结构切块若无重叠，会因此在对比中"看起来更差"。
+# 重叠的本质是给每个语义单元多次被召回的机会，而不是增大 chunk。
+DEFAULT_OVERLAP_TOKENS = 60
 
 
 def estimate_tokens(text: str) -> int:
@@ -67,6 +71,7 @@ class Chunk:
     token_count: int
     embed_text: str
     section_source: str = "structure"
+    lang: str = "neutral"
 
     def to_metadata(self) -> dict[str, object]:
         """供向量库/评测使用的元数据（不含正文本身）。"""
@@ -82,6 +87,7 @@ class Chunk:
             "page_end": self.page_end,
             "token_count": self.token_count,
             "section_source": self.section_source,
+            "lang": self.lang,
         }
 
 
@@ -195,6 +201,7 @@ def chunk_document(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     min_tokens: int = DEFAULT_MIN_TOKENS,
     prepend_breadcrumb: bool = True,
+    overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
 ) -> ChunkResult:
     """把文档切成结构感知 chunk。
 
@@ -206,7 +213,8 @@ def chunk_document(
 
     if structure.usable:
         groups = [
-            (s.section_path, s.section, s.parent_section, s.lines) for s in structure.sections
+            (s.section_path, s.section, s.parent_section, s.lines, s.lang)
+            for s in structure.sections
         ]
         section_source = "structure"
     else:
@@ -214,11 +222,11 @@ def chunk_document(
             f"结构识别不可靠（strategy={structure.strategy} confidence={structure.confidence} "
             f"headings={len(structure.headings)}），已降级为按段落打包"
         )
-        groups = [([], "", "", to_lines(pages))]
+        groups = [([], "", "", to_lines(pages), "neutral")]
         section_source = "fallback"
 
     chunks: list[Chunk] = []
-    for section_path, section, parent_section, lines in groups:
+    for section_path, section, parent_section, lines, lang in groups:
         paragraphs = rebuild_paragraphs(lines)
         expanded: list[Paragraph] = []
         for paragraph in paragraphs:
@@ -236,6 +244,8 @@ def chunk_document(
                 prepend_breadcrumb=prepend_breadcrumb,
                 start_index=len(chunks),
                 section_source=section_source,
+                lang=lang,
+                overlap_tokens=overlap_tokens,
             )
         )
 
@@ -262,8 +272,14 @@ def _pack(
     prepend_breadcrumb: bool,
     start_index: int,
     section_source: str,
+    lang: str = "neutral",
+    overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
 ) -> list[Chunk]:
-    """把段落打包成不超过 max_tokens 的 chunk（只在同一 section 内打包）。"""
+    """把段落打包成不超过 max_tokens 的 chunk（只在同一 section 内打包）。
+
+    ``overlap_tokens``：每个新 chunk 以**上一 chunk 的尾段**开头，形成重叠。
+    只携带"整段"，且单段自身超过重叠预算时不携带（否则会产出只含重叠内容的碎片）。
+    """
     chunks: list[Chunk] = []
     buffer: list[Paragraph] = []
 
@@ -288,23 +304,65 @@ def _pack(
                 token_count=token_count,
                 embed_text=f"{crumb}\n{content}" if (prepend_breadcrumb and crumb) else content,
                 section_source=section_source,
+                lang=lang,
             )
         )
-        buffer.clear()
+        del buffer[:]
 
+    def carry_over() -> None:
+        """把上一 chunk 的**尾部文本**带进新 chunk（重叠）。
+
+        按文本尾部而不是整段携带：实测按整段携带会失效——长文档的段落本身
+        就超过重叠预算，导致重叠永远不生效（表现为"结构切块无重叠"而在对照中吃亏）。
+        """
+        if overlap_tokens <= 0 or not previous_content:
+            return
+        tail = _tail_by_tokens(previous_content, overlap_tokens)
+        if tail:
+            buffer.append(
+                Paragraph(tail, "overlap", previous_pages[0], previous_pages[1])
+            )
+
+    previous_content = ""
+    previous_pages = (1, 1)
     for paragraph in paragraphs:
-        candidate_tokens = sum(estimate_tokens(p.text) for p in buffer) + estimate_tokens(
-            paragraph.text
-        )
-        if buffer and candidate_tokens > max_tokens:
+        if buffer and _buffer_tokens(buffer) + estimate_tokens(paragraph.text) > max_tokens:
+            previous_content = "\n".join(p.text for p in buffer)
+            previous_pages = (
+                min(p.page_start for p in buffer),
+                max(p.page_end for p in buffer),
+            )
             flush()
+            carry_over()
+            # 重叠不得突破尺寸上限：携带后若放不下新段落，就放弃重叠
+            # （宁可这一处不重叠，也不产出越界 chunk 或只含重叠内容的碎片）
+            if _buffer_tokens(buffer) + estimate_tokens(paragraph.text) > max_tokens:
+                buffer.clear()
         buffer.append(paragraph)
-        # 太短的段落先攒着（除非它是列表项，列表项独立检索更准）
+        # 太短的段落先攒着（列表项达到半个预算时独立成段，检索更准）
         if paragraph.kind == "list" and estimate_tokens(paragraph.text) >= min_tokens // 2:
             flush()
 
     flush()
     return chunks
+
+
+def _tail_by_tokens(text: str, max_tokens: int) -> str:
+    """取文本尾部约 ``max_tokens`` 个 token，尽量从句子边界开始。
+
+    中文按 1 字 ≈ 1 token 处理（与 :func:`estimate_tokens` 一致）。
+    """
+    if max_tokens <= 0 or not text:
+        return ""
+    tail = text[-max_tokens:] if len(text) > max_tokens else text
+    for index, char in enumerate(tail):
+        if char in _SENTENCE_END and index + 1 < len(tail):
+            return tail[index + 1 :]
+    return tail
+
+
+def _buffer_tokens(buffer: list[Paragraph]) -> int:
+    return sum(estimate_tokens(p.text) for p in buffer)
 
 
 def _count_cross_section(chunks: list[Chunk]) -> int:

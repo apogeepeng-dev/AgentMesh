@@ -1,6 +1,8 @@
-"""检索器（RAG retriever，对应 PROJECT_PLAN §12）。"""
+"""检索器（RAG retriever，对应 PROJECT_PLAN §12 / ITERATIONS 主题 1）。"""
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 from app.rag.embedder import Embedder
 from app.rag.splitter import split_text
@@ -8,7 +10,14 @@ from app.rag.vector_store import Chunk, ScoredChunk, VectorStore
 
 
 class Retriever:
-    """文档入库 + 查询检索的单一入口。"""
+    """文档入库 + 查询检索的单一入口。
+
+    两条入库路径：
+        - :meth:`add_document`：**定长字符切块**（基线，由 ``splitter`` 实现）
+        - :meth:`add_chunks`：**结构感知切块**（由 ``chunker`` 产出，带 section/page 元数据）
+
+    两者共用同一套检索与评测口径，因此可以直接对照"结构感知 vs 定长"的效果。
+    """
 
     def __init__(self, vector_store: VectorStore, embedder: Embedder) -> None:
         self._store = vector_store
@@ -17,7 +26,7 @@ class Retriever:
     async def add_document(
         self, document_id: str, text: str, chunk_size: int = 500, overlap: int = 50
     ) -> int:
-        """切分 + 嵌入 + 入库，返回分块数。"""
+        """切分 + 嵌入 + 入库，返回分块数（定长切块，基线路径）。"""
         chunks = split_text(text, chunk_size, overlap)
         for i, chunk_text in enumerate(chunks):
             vector = await self._embedder.embed(chunk_text)
@@ -25,6 +34,17 @@ class Retriever:
                 Chunk(id=f"{document_id}-{i}", text=chunk_text, document_id=document_id),
                 vector,
             )
+        return len(chunks)
+
+    async def add_chunks(self, chunks: Sequence[Chunk]) -> int:
+        """写入已切好的 chunk（结构感知路径）。
+
+        嵌入用 ``embed_text``（含章节面包屑，让向量带上下文），
+        存的是 ``text``（纯净原文，供展示与引用）。
+        """
+        for chunk in chunks:
+            vector = await self._embedder.embed(chunk.embed_text or chunk.text)
+            await self._store.add(chunk, vector)
         return len(chunks)
 
     async def search(self, query: str, top_k: int = 3) -> list[ScoredChunk]:

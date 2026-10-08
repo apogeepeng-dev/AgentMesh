@@ -16,6 +16,9 @@ import pytest
 from app.evaluator.evalset import EvalItem, filter_page_queries
 from app.evaluator.evalset_gen import is_page_query
 from app.rag.chunker import (
+    Paragraph,
+    _pack,
+    _tail_by_tokens,
     chunk_document,
     estimate_tokens,
     rebuild_paragraphs,
@@ -23,6 +26,7 @@ from app.rag.chunker import (
 from app.rag.structure import Line as StructLine
 from app.rag.structure import (
     detect_headings,
+    detect_script,
     extract_toc_titles,
     is_heading_like,
     parse_numbering,
@@ -209,6 +213,152 @@ def test_long_unpunctuated_block_is_hard_split() -> None:
 
     assert result.chunks
     assert max(c.token_count for c in result.chunks) <= 300
+
+
+def test_numbering_namespace_prevents_wrong_parent() -> None:
+    """回归：NIO 报告出现 `循环经济 > 1.4 重要性议题分析` 这类父子错乱。
+
+    子编号必须落在父编号的命名空间内，否则不能挂上去。
+    """
+    long_body = "这是一段足够长的正文内容，用来保证章节区间非空，便于观察层级关系。" * 2
+    pages = [
+        "目录\n循环经济\n1.4 重要性议题分析\n10",
+        f"循环经济\n{long_body}",
+        f"1.4 重要性议题分析\n{long_body}",
+    ]
+
+    result = detect_headings(pages)
+    paths = [s.section_path for s in result.sections]
+
+    assert ["循环经济", "1.4 重要性议题分析"] not in paths
+    assert any(p == ["1.4 重要性议题分析"] for p in paths)
+
+
+def test_numbered_child_nests_under_numbered_parent() -> None:
+    long_body = "供应商须提交资料并完成复核，复核不通过要写明理由，便于追踪整改情况。" * 2
+    pages = [
+        "目录\n1. 供应商申请\n1.1 账号申请\n2",
+        f"1. 供应商申请\n{long_body}",
+        f"1.1 账号申请\n{long_body}",
+    ]
+
+    result = detect_headings(pages)
+    paths = [s.section_path for s in result.sections]
+
+    assert ["1. 供应商申请", "1.1 账号申请"] in paths
+
+
+def test_cross_script_headings_do_not_nest() -> None:
+    """中英对照文档：英文小节不得挂到中文章节下。"""
+    chinese = "供应商应遵守所有适用的健康与安全法律法规，并提供必要的防护措施与培训。" * 2
+    english = "Suppliers shall comply with all applicable health and safety laws and regulations."
+    pages = [
+        f"1. 强迫劳动\n{chinese}",
+        f"6. Working Hours\n{english}\n{english}",
+    ]
+
+    result = detect_headings(pages)
+    paths = [s.section_path for s in result.sections]
+
+    assert any("6. Working Hours" in p for p in paths)
+    for path in paths:
+        if len(path) > 1:
+            assert not (path[0].startswith("6.") and path[1].startswith("1."))
+
+
+def test_detect_script_classification() -> None:
+    assert detect_script("供应商交付管理") == "cjk"
+    assert detect_script("Suppliers shall comply") == "latin"
+    assert detect_script("IATF 16949 体系证书") == "cjk"
+    assert detect_script("2025 - 2026") == "neutral"
+
+
+def test_chunk_carries_lang_metadata() -> None:
+    long_body = "供应商须提交资料并完成复核，复核不通过要写明理由，便于追踪整改情况。" * 2
+    pages = [f"1. 供应商申请\n1.1 账号申请\n{long_body}"]
+
+    result = chunk_document("d1", "手册", pages)
+
+    assert result.chunks
+    assert all(c.lang in {"cjk", "latin", "neutral"} for c in result.chunks)
+    assert result.chunks[0].to_metadata()["lang"] == result.chunks[0].lang
+
+
+def test_overlap_does_not_break_token_limit() -> None:
+    """重叠不得突破尺寸上限：放不下时宁可放弃重叠。"""
+    blob = "供应商交付管理要求" * 200
+    pages = [f"1. 供应商交付管理\n1.1 交付要求\n{blob}"]
+
+    result = chunk_document("d1", "手册", pages, max_tokens=300)
+
+    assert result.chunks
+    assert max(c.token_count for c in result.chunks) <= 300
+
+
+def _distinct_body(count: int = 30) -> str:
+    """生成**互不相同**的句子——用重复文本测重叠会恒真，测不出问题。"""
+    return "".join(
+        f"第{i}条：供应商须提交第{i}类资料并完成复核，复核不通过要写明理由并跟踪整改。"
+        for i in range(1, count + 1)
+    )
+
+
+def _structured_pages(body_count: int = 20) -> list[str]:
+    """有 ≥3 个标题的页面（低于 3 个会走 fallback 降级路径，测不到结构切块）。"""
+    return [
+        f"1. 供应商申请\n1.1 账号申请\n{_distinct_body(body_count)}",
+        f"1.2 实验室地址创建\n{_distinct_body(6)}",
+    ]
+
+
+def test_tail_by_tokens_aligns_to_sentence_boundary() -> None:
+    text = "第一条要求内容。第二条要求内容。第三条要求内容。"
+    tail = _tail_by_tokens(text, 12)
+
+    assert tail in text
+    assert tail.startswith("第三条")  # 从句子边界开始，而不是切在半个句子里
+
+
+def test_tail_by_tokens_returns_empty_for_zero_budget() -> None:
+    assert _tail_by_tokens("任意内容。", 0) == ""
+
+
+def test_pack_inserts_overlap_between_chunks() -> None:
+    """直接验证打包层的重叠（真实语料上重叠使 chunk 数 623→664）。"""
+    paragraphs = [
+        Paragraph(f"第{index}条：供应商须提交第{index}类资料并完成复核。", "paragraph", 1, 1)
+        for index in range(1, 13)
+    ]
+
+    packed = _pack(
+        paragraphs,
+        doc_id="d",
+        doc_title="t",
+        section_path=["1", "1.1"],
+        section="1.1",
+        parent_section="1",
+        max_tokens=100,
+        min_tokens=20,
+        prepend_breadcrumb=False,
+        start_index=0,
+        section_source="structure",
+        overlap_tokens=40,
+    )
+
+    assert len(packed) >= 2
+    assert packed[1].content[:20] in packed[0].content
+
+
+def test_overlap_increases_total_content() -> None:
+    """开启重叠后，全部 chunk 的正文总长度必然增加（重叠内容是额外计入的）。"""
+    pages = _structured_pages()
+
+    with_overlap = chunk_document("d1", "手册", pages, max_tokens=200, overlap_tokens=60)
+    without = chunk_document("d1", "手册", pages, max_tokens=200, overlap_tokens=0)
+
+    assert sum(len(c.content) for c in with_overlap.chunks) > sum(
+        len(c.content) for c in without.chunks
+    )
 
 
 def test_detect_headings_falls_back_on_structureless_text() -> None:

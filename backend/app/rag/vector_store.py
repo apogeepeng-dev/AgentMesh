@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
 class Chunk:
-    """一个文档分块。"""
+    """一个文档分块。
+
+    ``metadata`` 承载结构感知切块产出的溯源信息（section_path / page_start /
+    content_type / token_count 等），``embed_text`` 是**待嵌入文本**——它与
+    ``text`` 分离，因为主流做法是给嵌入文本加上章节面包屑让向量带上下文，
+    而 ``text`` 保持原文纯净供展示与引用。
+    """
 
     id: str
     text: str
     document_id: str
+    metadata: dict = field(default_factory=dict)
+    embed_text: str = ""
 
 
 @dataclass

@@ -33,7 +33,8 @@ from app.evaluator.retrieval_metrics import (
     random_recall_baseline,
     score_query,
 )
-from app.rag.vector_store import ScoredChunk
+from app.rag.chunker import chunk_document
+from app.rag.vector_store import Chunk, ScoredChunk
 
 _PREVIEW_CHARS = 80
 
@@ -47,6 +48,8 @@ class SupportsRetrieval(Protocol):
     async def add_document(
         self, document_id: str, text: str, chunk_size: int = 500, overlap: int = 50
     ) -> int: ...
+
+    async def add_chunks(self, chunks: Sequence[Chunk]) -> int: ...
 
     async def search(self, query: str, top_k: int = 3) -> list[ScoredChunk]: ...
 
@@ -113,9 +116,37 @@ async def index_corpus(
     docs: Sequence[CorpusDoc] | None = None,
     chunk_size: int = 500,
     overlap: int = 50,
+    chunking: str = "fixed",
+    max_tokens: int = 400,
 ) -> int:
-    """把语料灌入检索器，返回分块总数。"""
+    """把语料灌入检索器，返回分块总数。
+
+    ``chunking``：
+        - ``fixed``（默认）：定长字符切块（``Retriever.add_document``），作为基线
+        - ``structure``：结构感知切块（``chunker.chunk_document``），带 section/page 元数据
+    两条路径共用同一套检索与评测口径，因此可以直接对照效果。
+    """
     corpus = list(docs) if docs is not None else load_corpus()
+
+    if chunking == "structure":
+        total = 0
+        for doc in corpus:
+            pages = list(doc.pages) if doc.pages else [doc.text]
+            result = chunk_document(doc.id, doc.title, pages, max_tokens=max_tokens)
+            total += await retriever.add_chunks(
+                [
+                    Chunk(
+                        id=chunk.chunk_id,
+                        text=chunk.content,
+                        document_id=doc.id,
+                        metadata=chunk.to_metadata(),
+                        embed_text=chunk.embed_text,
+                    )
+                    for chunk in result.chunks
+                ]
+            )
+        return total
+
     total = 0
     for doc in corpus:
         total += await retriever.add_document(
@@ -184,6 +215,8 @@ async def run_retrieval_eval(
     chunk_size: int = 500,
     overlap: int = 50,
     embedder_name: str = "unknown",
+    chunking: str = "fixed",
+    max_tokens: int = 400,
     extra_config: dict[str, Any] | None = None,
 ) -> RetrievalEvalResult:
     """跑完整检索评测。
@@ -200,7 +233,14 @@ async def run_retrieval_eval(
 
     ks = sorted({*(sweep if sweep is not None else default_sweep(k)), k})
 
-    chunk_count = await index_corpus(retriever, corpus, chunk_size=chunk_size, overlap=overlap)
+    chunk_count = await index_corpus(
+        retriever,
+        corpus,
+        chunk_size=chunk_size,
+        overlap=overlap,
+        chunking=chunking,
+        max_tokens=max_tokens,
+    )
     results = [await run_retrieval_case(retriever, case, ks, k) for case in eval_cases]
 
     metrics_by_k = {
@@ -211,8 +251,10 @@ async def run_retrieval_eval(
     config: dict[str, Any] = {
         "k": k,
         "sweep": ks,
+        "chunking": chunking,
         "chunk_size": chunk_size,
         "overlap": overlap,
+        "max_tokens": max_tokens,
         "embedder": embedder_name,
         "corpus_docs": len(corpus),
         "corpus_chunks": chunk_count,
@@ -342,7 +384,8 @@ def format_retrieval_report(
         "|---|---|",
         f"| 主口径 k | {cfg.get('k')} |",
         f"| k 扫描 | {cfg.get('sweep')} |",
-        f"| 分块 chunk_size / overlap | {cfg.get('chunk_size')} / {cfg.get('overlap')} |",
+        f"| 切块策略 | {cfg.get('chunking', 'fixed')}（chunk_size/overlap = "
+        f"{cfg.get('chunk_size')}/{cfg.get('overlap')}，max_tokens = {cfg.get('max_tokens')}） |",
         f"| Embedding | {cfg.get('embedder')} |",
         f"| 语料 | {cfg.get('corpus_docs')} 篇 / {cfg.get('corpus_chunks')} 块 |",
         f"| 用例数 | {m.total_queries} |",

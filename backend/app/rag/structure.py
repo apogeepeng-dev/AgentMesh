@@ -50,6 +50,8 @@ _CN_NUMBERED = re.compile(r"^(?:第[一二三四五六七八九十]+[章节条]|
 
 # 标题行里不该出现的东西（用来杀误报）
 _BAD_IN_TITLE = re.compile(r"[。！？；：!?;:]|★|%|％|/|\\|——|\d\s*[-~]\s*\d")
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_LATIN = re.compile(r"[A-Za-z]")
 _SENTENCE_END = "。！？；：!?;:"
 _LONG_LINE = 40  # 超过这个长度基本是正文
 _MAX_TITLE_CHARS = 30
@@ -75,6 +77,7 @@ class Heading:
     page: int
     line_index: int
     source: str  # toc | numbering | layout
+    script: str = "neutral"  # cjk | latin | neutral
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,7 @@ class Section:
     heading: Heading
     section_path: list[str]
     lines: list[Line]
+    lang: str = "neutral"
 
     @property
     def section(self) -> str:
@@ -287,6 +291,7 @@ def detect_headings(pages: list[str]) -> StructureResult:
                 page=line.page,
                 line_index=index,
                 source=source,
+                script=detect_script(line.text),
             )
         )
 
@@ -311,6 +316,42 @@ def detect_headings(pages: list[str]) -> StructureResult:
     )
 
 
+def detect_script(text: str) -> str:
+    """判断文本属于哪种字符脚本（``cjk`` / ``latin`` / ``neutral``）。
+
+    用途：中英对照文档（如《吉利供应商行为准则》）里中文与英文**各自有编号体系**，
+    若不区分就会把英文小节挂到中文章节下（实测出现 `6. Working Hours >
+    ⚫ Health and Safety` 这种错乱）。按脚本分轨后跨语言不再建立父子关系。
+    """
+    cjk = len(_CJK.findall(text))
+    latin = len(_LATIN.findall(text))
+    if cjk == 0 and latin == 0:
+        return "neutral"
+    return "cjk" if cjk >= latin else "latin"
+
+
+def _compatible(parent: Heading, child: Heading) -> bool:
+    """判断 ``child`` 能否挂在 ``parent`` 之下。
+
+    三条约束（每条都对应一次实测踩坑）：
+        1. 层级必须更浅；
+        2. **编号命名空间一致**：子编号必须是父编号的后代（``1.1`` 可挂 ``1``，
+           但 ``1.4`` 不能挂 ``循环经济``）——修复 NIO 报告里
+           `循环经济 > 1.4 重要性议题分析` 这类父子错乱；
+        3. **脚本一致**：中英不互相嵌套——修复中英对照文档的层级错乱。
+    """
+    if parent.level >= child.level:
+        return False
+    if child.number and not parent.number:
+        return False
+    if child.number and parent.number:
+        if not (child.number == parent.number or child.number.startswith(parent.number + ".")):
+            return False
+    if parent.script != child.script and "neutral" not in (parent.script, child.script):
+        return False
+    return True
+
+
 def _build_sections(lines: list[Line], headings: list[Heading]) -> list[Section]:
     """按标题把行序列切成章节区间，并维护层级路径栈。"""
     if not headings:
@@ -320,7 +361,7 @@ def _build_sections(lines: list[Line], headings: list[Heading]) -> list[Section]
     stack: list[Heading] = []
 
     for position, heading in enumerate(headings):
-        while stack and stack[-1].level >= heading.level:
+        while stack and not _compatible(stack[-1], heading):
             stack.pop()
         stack.append(heading)
         path = [h.text for h in stack]
@@ -329,7 +370,9 @@ def _build_sections(lines: list[Line], headings: list[Heading]) -> list[Section]
         end = headings[position + 1].line_index if position + 1 < len(headings) else len(lines)
         body = lines[start:end]
 
-        sections.append(Section(heading=heading, section_path=path, lines=body))
+        sections.append(
+            Section(heading=heading, section_path=path, lines=body, lang=heading.script)
+        )
 
     # 丢弃完全空白的章节（只有标题没有正文，常见于"父标题紧跟子标题"）
     return [s for s in sections if s.lines]

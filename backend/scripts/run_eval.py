@@ -56,6 +56,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--corpus", default="synthetic", choices=["synthetic", "real"])
     parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR), help="真实语料源文档目录")
     parser.add_argument("--evalset", default=str(DEFAULT_EVALSET), help="真实语料标注集 JSONL")
+    parser.add_argument(
+        "--chunking",
+        default="fixed",
+        choices=["fixed", "structure"],
+        help="切块策略：fixed=定长字符窗口（基线），structure=结构感知",
+    )
+    parser.add_argument("--max-tokens", type=int, default=400, help="结构切块的 token 上限")
     parser.add_argument("--k", type=int, default=5, help="主口径召回深度 k")
     parser.add_argument("--chunk-size", type=int, default=500, help="分块大小")
     parser.add_argument("--overlap", type=int, default=50, help="分块重叠")
@@ -114,6 +121,8 @@ async def _run(args: argparse.Namespace) -> Path:
             k=args.k,
             chunk_size=args.chunk_size,
             overlap=args.overlap,
+            chunking=args.chunking,
+            max_tokens=args.max_tokens,
             embedder_name=f"hashing-{embedder.dim}d（占位基线，无语义）",
             extra_config=extra_config,
         )
@@ -124,6 +133,8 @@ async def _run(args: argparse.Namespace) -> Path:
             k=args.k,
             chunk_size=args.chunk_size,
             overlap=args.overlap,
+            chunking=args.chunking,
+            max_tokens=args.max_tokens,
             embedder_name=f"hashing-{embedder.dim}d（占位基线，无语义）",
             extra_config={"corpus_name": "synthetic"},
         )
