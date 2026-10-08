@@ -1,0 +1,347 @@
+"""检索评测运行器：语料入库 → 逐查询检索 → quote 覆盖判定 → 指标聚合 → Markdown 报告。
+
+设计要点：
+    1. **不依赖真实模型**：只用到 Embedder + 向量库，可反复跑、成本为零、数字稳定，
+       适合作为"改前 / 改后"的对照基准（端到端 Agent 评测需要真实模型与预算，另行处理）。
+    2. **相关性判定与分块解耦**：检索结果命中与否取决于它是否**覆盖**标注 quote，
+       而不是它的 chunk id 是否与标注一致（见 retrieval_cases 的说明）。
+    3. **一次检索、多 k 口径**：同一批检索结果按 k=1/3/5 分别计分（避免重复检索），
+       并给出每个 k 的**随机基线**，用于判断指标是否被过小的语料稀释。
+    4. **保留逐查询明细**：报告里带每条查询的命中情况与未覆盖的标注，
+       失败明细就是 badcase 台账的原始素材。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from app.evaluator.retrieval_cases import (
+    CorpusDoc,
+    RetrievalCase,
+    load_cases,
+    load_corpus,
+    normalize,
+    validate_dataset,
+)
+from app.evaluator.retrieval_metrics import (
+    ChunkRelevance,
+    QueryScore,
+    RetrievalMetrics,
+    compute_retrieval_metrics,
+    random_recall_baseline,
+    score_query,
+)
+from app.rag.vector_store import ScoredChunk
+
+_PREVIEW_CHARS = 80
+
+# 随机基线超过该值时，在报告中给出"指标区分度不足"的告警
+_CHANCE_WARN_THRESHOLD = 0.3
+
+
+class SupportsRetrieval(Protocol):
+    """检索器契约（``app.rag.retriever.Retriever`` 满足，测试可用桩替代）。"""
+
+    async def add_document(
+        self, document_id: str, text: str, chunk_size: int = 500, overlap: int = 50
+    ) -> int: ...
+
+    async def search(self, query: str, top_k: int = 3) -> list[ScoredChunk]: ...
+
+
+@dataclass(frozen=True)
+class RetrievedChunkView:
+    """一条检索结果的评测视图。"""
+
+    chunk_id: str
+    document_id: str
+    score: float
+    covered_quotes: list[str]
+    is_relevant: bool
+    preview: str
+
+
+@dataclass(frozen=True)
+class RetrievalCaseResult:
+    """单条查询的评测结果。
+
+    ``score`` 与 ``missed_quotes`` 对应**主 k**；``scores`` 保留全部 k 口径的得分。
+    """
+
+    case_id: str
+    category: str
+    query: str
+    score: QueryScore
+    scores: dict[int, QueryScore]
+    retrieved: list[RetrievedChunkView]
+    missed_quotes: list[str]
+
+
+@dataclass(frozen=True)
+class RetrievalEvalResult:
+    """一次检索评测的完整结果。"""
+
+    metrics: RetrievalMetrics
+    metrics_by_k: dict[int, RetrievalMetrics]
+    cases: list[RetrievalCaseResult]
+    config: dict[str, Any] = field(default_factory=dict)
+
+    def category_metrics(self) -> dict[str, RetrievalMetrics]:
+        """按业务域（category）分组的指标（主 k），用于定位"哪类问题检索最差"。"""
+        grouped: dict[str, list[QueryScore]] = {}
+        for case in self.cases:
+            grouped.setdefault(case.category, []).append(case.score)
+        return {
+            category: compute_retrieval_metrics(scores, self.metrics.k)
+            for category, scores in sorted(grouped.items())
+        }
+
+    def failed_cases(self) -> list[RetrievalCaseResult]:
+        """主 k 下没有完全命中标注的查询（badcase 候选）。"""
+        return [c for c in self.cases if c.missed_quotes]
+
+
+def default_sweep(k: int) -> list[int]:
+    """默认的 k 扫描口径：1、3 与主 k。"""
+    return sorted({1, 3, k})
+
+
+async def index_corpus(
+    retriever: SupportsRetrieval,
+    docs: Sequence[CorpusDoc] | None = None,
+    chunk_size: int = 500,
+    overlap: int = 50,
+) -> int:
+    """把语料灌入检索器，返回分块总数。"""
+    corpus = list(docs) if docs is not None else load_corpus()
+    total = 0
+    for doc in corpus:
+        total += await retriever.add_document(
+            doc.id, doc.text, chunk_size=chunk_size, overlap=overlap
+        )
+    return total
+
+
+def covered_quotes(text: str, quotes: Sequence[str]) -> list[str]:
+    """返回该文本覆盖了哪些标注 quote（忽略空白差异）。"""
+    normalized = normalize(text)
+    return [quote for quote in quotes if normalize(quote) in normalized]
+
+
+async def run_retrieval_case(
+    retriever: SupportsRetrieval,
+    case: RetrievalCase,
+    ks: Sequence[int],
+    primary_k: int,
+) -> RetrievalCaseResult:
+    """跑一条检索用例（一次检索，按多个 k 计分）。"""
+    hits = await retriever.search(case.query, top_k=max(ks))
+
+    views: list[RetrievedChunkView] = []
+    relevance: list[ChunkRelevance] = []
+    for hit in hits:
+        hit_quotes = covered_quotes(hit.chunk.text, case.relevant_quotes)
+        views.append(
+            RetrievedChunkView(
+                chunk_id=hit.chunk.id,
+                document_id=hit.chunk.document_id,
+                score=hit.score,
+                covered_quotes=hit_quotes,
+                is_relevant=bool(hit_quotes),
+                preview=hit.chunk.text[:_PREVIEW_CHARS],
+            )
+        )
+        relevance.append(
+            ChunkRelevance(chunk_id=hit.chunk.id, covered_quotes=frozenset(hit_quotes))
+        )
+
+    relevant = set(case.relevant_quotes)
+    scores = {k: score_query(relevance, relevant, k) for k in ks}
+
+    covered: set[str] = set()
+    for view in views[:primary_k]:
+        covered.update(view.covered_quotes)
+
+    return RetrievalCaseResult(
+        case_id=case.id,
+        category=case.category,
+        query=case.query,
+        score=scores[primary_k],
+        scores=scores,
+        retrieved=views,
+        missed_quotes=[q for q in case.relevant_quotes if q not in covered],
+    )
+
+
+async def run_retrieval_eval(
+    retriever: SupportsRetrieval,
+    cases: Sequence[RetrievalCase] | None = None,
+    docs: Sequence[CorpusDoc] | None = None,
+    k: int = 5,
+    sweep: Sequence[int] | None = None,
+    chunk_size: int = 500,
+    overlap: int = 50,
+    embedder_name: str = "unknown",
+) -> RetrievalEvalResult:
+    """跑完整检索评测。
+
+    数据集不自洽（标注在语料中找不到等）时直接抛错，避免产出一组没有意义的数字。
+    """
+    eval_cases = list(cases) if cases is not None else load_cases()
+    corpus = list(docs) if docs is not None else load_corpus()
+
+    problems = validate_dataset(corpus, eval_cases)
+    if problems:
+        raise ValueError("检索评测数据集不自洽：" + "；".join(problems))
+
+    ks = sorted({*(sweep if sweep is not None else default_sweep(k)), k})
+
+    chunk_count = await index_corpus(retriever, corpus, chunk_size=chunk_size, overlap=overlap)
+    results = [await run_retrieval_case(retriever, case, ks, k) for case in eval_cases]
+
+    metrics_by_k = {
+        depth: compute_retrieval_metrics([r.scores[depth] for r in results], depth)
+        for depth in ks
+    }
+
+    return RetrievalEvalResult(
+        metrics=metrics_by_k[k],
+        metrics_by_k=metrics_by_k,
+        cases=results,
+        config={
+            "k": k,
+            "sweep": ks,
+            "chunk_size": chunk_size,
+            "overlap": overlap,
+            "embedder": embedder_name,
+            "corpus_docs": len(corpus),
+            "corpus_chunks": chunk_count,
+            "chance_recall": {
+                depth: random_recall_baseline(depth, chunk_count) for depth in ks
+            },
+        },
+    )
+
+
+def _sweep_table(result: RetrievalEvalResult) -> list[str]:
+    """k 扫描表 + 区分度告警。"""
+    cfg = result.config
+    chance: dict[int, float] = cfg.get("chance_recall", {})
+    rows = [
+        "",
+        "## k 扫描（同一批检索结果的不同 k 口径）",
+        "",
+        "| k | Recall@k | MRR | nDCG@k | HitRate@k | 随机基线 Recall@k |",
+        "|---|---|---|---|---|---|",
+    ]
+    for depth, m in sorted(result.metrics_by_k.items()):
+        rows.append(
+            f"| {depth} | {m.recall_at_k:.4f} | {m.mrr:.4f} | {m.ndcg_at_k:.4f} | "
+            f"{m.hit_rate:.4f} | {chance.get(depth, 0.0):.4f} |"
+        )
+
+    primary_chance = chance.get(result.metrics.k, 0.0)
+    if primary_chance >= _CHANCE_WARN_THRESHOLD:
+        rows += [
+            "",
+            f"> ⚠️ **区分度告警**：语料仅 {cfg.get('corpus_chunks')} 块，k={result.metrics.k} 的"
+            f"随机基线已达 {primary_chance:.4f}，Recall@{result.metrics.k} 的动态范围被压缩，"
+            "该口径下的结论区分度有限（MRR / nDCG 为排序指标，不受此影响）。"
+            "建议扩充语料或改用更小的 k 作为主口径。",
+        ]
+    return rows
+
+
+def format_retrieval_report(
+    result: RetrievalEvalResult,
+    generated_at: str,
+    title: str = "检索评测报告",
+) -> str:
+    """渲染 Markdown 报告（配置、总览、k 扫描、分类指标、badcase、逐查询明细）。"""
+    m = result.metrics
+    cfg = result.config
+    chance = cfg.get("chance_recall", {}).get(m.k, 0.0)
+    lines: list[str] = [
+        f"# {title}",
+        "",
+        f"> 生成时间：{generated_at}",
+        "> 口径说明：Recall@k 以**标注 quote** 为计数单位（分母与分块策略无关）；",
+        "> MRR / nDCG@k / HitRate 以 **chunk** 为计数单位（标准 IR 口径）。"
+        "详见 `retrieval_metrics.py`。",
+        "",
+        "## 评测配置",
+        "",
+        "| 项 | 值 |",
+        "|---|---|",
+        f"| 主口径 k | {cfg.get('k')} |",
+        f"| k 扫描 | {cfg.get('sweep')} |",
+        f"| 分块 chunk_size / overlap | {cfg.get('chunk_size')} / {cfg.get('overlap')} |",
+        f"| Embedding | {cfg.get('embedder')} |",
+        f"| 语料 | {cfg.get('corpus_docs')} 篇 / {cfg.get('corpus_chunks')} 块 |",
+        f"| 用例数 | {m.total_queries} |",
+        "",
+        "## 总览（主口径）",
+        "",
+        "| 指标 | 值 |",
+        "|---|---|",
+        f"| Recall@{m.k} | {m.recall_at_k:.4f} |",
+        f"| MRR | {m.mrr:.4f} |",
+        f"| nDCG@{m.k} | {m.ndcg_at_k:.4f} |",
+        f"| HitRate@{m.k} | {m.hit_rate:.4f} |",
+        f"| 随机基线 Recall@{m.k}（估算） | {chance:.4f} |",
+    ]
+
+    lines += _sweep_table(result)
+
+    lines += [
+        "",
+        "## 分类指标（主口径）",
+        "",
+        f"| 业务域 | 查询数 | Recall@{m.k} | MRR | nDCG@{m.k} | HitRate@{m.k} |",
+        "|---|---|---|---|---|---|",
+    ]
+    for category, cm in result.category_metrics().items():
+        lines.append(
+            f"| {category} | {cm.total_queries} | {cm.recall_at_k:.4f} | "
+            f"{cm.mrr:.4f} | {cm.ndcg_at_k:.4f} | {cm.hit_rate:.4f} |"
+        )
+
+    failed = result.failed_cases()
+    lines += [
+        "",
+        "## 未完全命中的查询（badcase 候选）",
+        "",
+    ]
+    if not failed:
+        lines.append("无：全部查询均覆盖了标注 quote。")
+    else:
+        lines += [
+            f"共 {len(failed)} 条：",
+            "",
+            "| 用例 | 业务域 | 查询 | 未覆盖的标注 |",
+            "|---|---|---|---|",
+        ]
+        for case in failed:
+            missed = "<br>".join(f"`{q}`" for q in case.missed_quotes)
+            lines.append(f"| {case.case_id} | {case.category} | {case.query} | {missed} |")
+
+    lines += [
+        "",
+        "## 逐查询明细（主口径）",
+        "",
+        "| 用例 | 查询 | Recall | RR | nDCG | 命中 | top-1 chunk |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for case in result.cases:
+        top1 = case.retrieved[0] if case.retrieved else None
+        top1_desc = f"`{top1.chunk_id}`" if top1 else "—"
+        lines.append(
+            f"| {case.case_id} | {case.query} | {case.score.recall:.2f} | "
+            f"{case.score.reciprocal_rank:.2f} | {case.score.ndcg:.2f} | "
+            f"{'✅' if case.score.hit else '❌'} | {top1_desc} |"
+        )
+
+    lines.append("")
+    return "\n".join(lines)
