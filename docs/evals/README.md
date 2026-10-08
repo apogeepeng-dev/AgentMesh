@@ -4,19 +4,39 @@
 > Markdown 报告（含评测配置、语料构成、标注来源、指标、k 扫描、badcase 明细），并进 git——
 > 只有进了 git 的报告才算可追溯，否则数字只存在于聊天或日志里。
 
-## 当前有效报告（真实语料：5 篇 / 24 条标注 / k=5）
+## 当前权威报告（真实语料：5 篇 / 213,690 字 / 24 条标注 / k=5）
 
-| 报告 | Embedding | 切块 | 向量库 | chunk 数 | Recall@1 | Recall@5 | MRR | nDCG@5 |
-|---|---|---|---|---|---|---|---|---|
-| [retrieval-real-20261008-140006.md](retrieval-real-20261008-140006.md) | hashing（占位基线） | 定长 500/50 | memory | 476 | 0.1250 | 0.2917 | 0.1806 | 0.2080 |
-| [retrieval-real-20261008-140357.md](retrieval-real-20261008-140357.md) | **bge-m3** | 定长 500/50 | qdrant | 476 | **0.4167** | **0.7917** | 0.5590 | 0.6173 |
-| [retrieval-real-20261008-140708.md](retrieval-real-20261008-140708.md) | **bge-m3** | 结构（mt=500/ov=50） | qdrant | 546 | 0.2917 | 0.7083 | **0.5847** | **0.8150** |
+> 用 `python -m scripts.run_eval_suite` 一次跑出，三份报告 + 一张对照表。
+> **权威数字一律用内存向量库**（精确、已验证 3 次重复结果一致）——原因见下方「已知问题」。
 
-**怎么读这三行**：
-- 第 1 行是**旧尺子**（字符频率哈希、无语义）。它量不出结构切块的价值，也严重低估了检索水平。
-- 第 2 行是**换掉尺子之后**的真实水平：Recall@5 `0.2917 → 0.7917`（+50pp）。
-- 第 3 行说明结构切块是**用召回换排序**：Recall@5 更低（0.7083）但 MRR/nDCG 更高
-  （0.5847 / 0.8150）——它把对的 chunk 排得更靠前，代价是 k=5 内覆盖的标注更少。
+| 报告 | Embedding | 切块 | 向量库 | chunk | R@1 | R@3 | R@5 | MRR | nDCG@5 |
+|---|---|---|---|---|---|---|---|---|---|
+| [144115-baseline](retrieval-real-20261008-144115-baseline.md) | hashing（占位基线） | 定长 500/50 | memory | 476 | 0.1250 | 0.2083 | 0.2917 | 0.1806 | 0.2080 |
+| [144115-bge-fixed](retrieval-real-20261008-144115-bge-fixed.md) | **bge-m3** | 定长 500/50 | memory | 476 | **0.4167** | **0.6667** | **0.7917** | 0.5590 | 0.6173 |
+| [144115-bge-structure](retrieval-real-20261008-144115-bge-structure.md) | **bge-m3** | 结构 mt=500/ov=50 | memory | 543 | 0.2917 | 0.5417 | 0.6667 | 0.4319 | 0.4905 |
+
+汇总表：[COMPARISON-20261008-144653.md](COMPARISON-20261008-144653.md)
+
+**怎么读**：
+- 第 1 行是**旧尺子**（字符频率哈希、无语义），既量不出切块策略的价值，也严重低估检索水平。
+- 换掉尺子后 Recall@5 `0.2917 → 0.7917`（**+50.0pp**）、Recall@1 `3.3×`、MRR `3.1×`。
+- 结构切块目前**落后定长 12.5pp**：它保住了章节/页码元数据（引用溯源与 small-to-big 的前提），
+  但检索命中率更低。成因尚未定位，**不要**据此说"结构切块更好或更差"。
+
+## ⚠️ 已知问题：Qdrant 评测路径不稳定
+
+| 路径 | Recall@5 | 复现性 |
+|---|---|---|
+| memory | 0.7917 | 3 次重复**完全一致** ✅ |
+| qdrant | 0.7917（1 次）/ 0.7083（2 次） | ❌ 不稳定 |
+
+排查记录：
+- 曾怀疑是 Qdrant 的 ANN 近似检索 → **被推翻**：本地模式本身就是精确暴力检索
+  （客户端明确告警 `Local mode performs exact (brute-force) search`）。
+- 同进程内给定**相同向量**时，两个实现的逐条命中 **0/6 不一致**、点数都是 476
+  → **差异不在存储层，而在向量层**，具体成因尚未定位。
+- 因此：**评测用 memory 保证可复现**；Qdrant 继续用于持久化、元数据过滤、服务端场景，
+  其与内存实现的一致性只由契约测试（`tests/test_vector_store.py`）保证。
 
 ## 历史报告（配置已过时，仅留痕）
 
@@ -28,20 +48,37 @@
 
 ## 怎么复现
 
+**推荐：一条命令跑完整矩阵**（详细说明见 [HOWTO.md](HOWTO.md)）
+
 ```powershell
 cd backend
 $env:PYTHONIOENCODING="utf-8"
 
-# 基线：字符哈希 + 定长切块 + 内存向量库（秒级，不需要模型）
-.venv\Scripts\python.exe -m scripts.run_eval --corpus real --embedder hashing --chunking fixed
+python -m scripts.run_eval_suite --list          # 看有哪些配置
+python -m scripts.run_eval_suite --fast          # 只跑不需要模型的（秒级）
+python -m scripts.run_eval_suite                 # 跑全部（首次含模型加载，约 10 分钟）
+```
 
-# 当前最优：bge-m3 + 定长切块 + Qdrant（首次会加载 2.2GB 模型，约 3 分钟）
-.venv\Scripts\python.exe -m scripts.run_eval --corpus real --embedder bge-m3 `
-    --chunking fixed --vector-store qdrant --qdrant-path data/qdrant_eval
+它会：① 开跑前检查前置条件（缺文档/缺标注/缺依赖直接告诉你补什么）→
+② **语料只解析一次**（6 篇 PDF 含 175 页报告，抽取约 90 秒）→ ③ 逐配置落盘报告 →
+④ 打印并写出对照表。
 
-# 对照：结构感知切块
-.venv\Scripts\python.exe -m scripts.run_eval --corpus real --embedder bge-m3 `
-    --chunking structure --max-tokens 500 --vector-store qdrant --qdrant-path data/qdrant_eval
+**单配置（想看细节时）**
+
+```powershell
+# 基线：字符哈希 + 定长切块（秒级，不需要模型）
+python -m scripts.run_eval --corpus real --embedder hashing --chunking fixed
+
+# 当前最优：bge-m3 + 定长切块
+python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed
+
+# 结构感知切块
+python -m scripts.run_eval --corpus real --embedder bge-m3 `
+    --chunking structure --max-tokens 500 --overlap 50
+
+# 换成 Qdrant（持久化/过滤场景；评测请留意上面的已知问题）
+python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed `
+    --vector-store qdrant --qdrant-path data/qdrant_eval
 ```
 
 **前置条件（都在 gitignore 内，需自备）**：

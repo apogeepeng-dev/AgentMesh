@@ -189,6 +189,35 @@ async def test_delete_document_removes_only_that_doc() -> None:
         store.close()
 
 
+async def test_exact_mode_returns_same_as_memory() -> None:
+    """精确模式下 Qdrant 必须与内存实现在**逐条排序**上完全一致。
+
+    评测依赖这一点：近似检索会让同一配置两次跑出不同指标（实测 0.7917 vs 0.7083）。
+    """
+    vectors = {
+        "c1": [1.0, 0.0, 0.0],
+        "c2": [0.9, 0.1, 0.0],
+        "c3": [0.0, 1.0, 0.0],
+        "c4": [0.5, 0.5, 0.0],
+    }
+    memory = InMemoryVectorStore()
+    qdrant = QdrantVectorStore(collection="exact", exact=True)
+    try:
+        for chunk_id, vector in vectors.items():
+            await memory.add(_chunk(chunk_id, f"文本{chunk_id}"), vector)
+            await qdrant.add(_chunk(chunk_id, f"文本{chunk_id}"), vector)
+
+        query = [1.0, 0.05, 0.0]
+        from_memory = await memory.search(query, top_k=4)
+        from_qdrant = await qdrant.search(query, top_k=4)
+
+        assert [h.chunk.id for h in from_qdrant] == [h.chunk.id for h in from_memory]
+        for left, right in zip(from_qdrant, from_memory, strict=True):
+            assert left.score == pytest.approx(right.score, abs=1e-5)
+    finally:
+        qdrant.close()
+
+
 async def test_collection_is_created_lazily_with_vector_dim() -> None:
     """集合按首次写入的向量长度自动创建，调用方无需先声明维度。"""
     store = QdrantVectorStore(collection="lazy")

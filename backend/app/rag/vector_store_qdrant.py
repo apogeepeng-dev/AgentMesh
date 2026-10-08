@@ -52,10 +52,16 @@ class QdrantVectorStore(VectorStore):
         url: str | None = None,
         api_key: str | None = None,
         dim: int | None = None,
+        exact: bool = False,
     ) -> None:
         """``path`` 走本地持久化；``url`` 走服务端；两者都不给则用内存模式。
 
         ``dim`` 可以不传：首次写入时按向量长度自动建集合（便于测试）。
+
+        ``exact=True`` 时禁用 ANN 近似、走精确 KNN。**评测场景必须开启**：
+        实测同一配置两次跑出 `Recall@5` 0.7917 与 0.7083——近似检索的结果会随
+        索引状态漂移，指标不可复现。生产环境用默认（近似）换速度，
+        两者的一致性由契约测试锁住。
         """
         try:
             from qdrant_client import QdrantClient
@@ -65,6 +71,7 @@ class QdrantVectorStore(VectorStore):
             ) from exc
 
         self.collection = collection
+        self._exact = exact
         self._dim = dim
         if url:
             self._client = QdrantClient(url=url, api_key=api_key)
@@ -147,12 +154,19 @@ class QdrantVectorStore(VectorStore):
         if not self._client.collection_exists(self.collection):
             return []
 
+        search_params = None
+        if self._exact:
+            from qdrant_client.models import SearchParams
+
+            search_params = SearchParams(exact=True)
+
         response = await asyncio.to_thread(
             self._client.query_points,
             collection_name=self.collection,
             query=list(vector),
             limit=top_k,
             query_filter=self._to_filter(filters),
+            search_params=search_params,
             with_payload=True,
         )
         return [

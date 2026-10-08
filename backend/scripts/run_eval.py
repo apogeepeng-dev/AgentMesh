@@ -124,11 +124,15 @@ def _corpus_reports_to_dicts(reports: list) -> list[dict]:
 
 
 def build_vector_store(name: str, *, url: str | None, path: str | None, reuse: bool) -> object:
-    """按名称构造向量库；Qdrant 默认先清空集合，保证评测可复现。"""
+    """按名称构造向量库；Qdrant 默认先清空集合并使用**精确检索**。
+
+    评测必须用精确检索：Qdrant 默认是 ANN 近似，实测同一配置两次跑出
+    Recall@5 0.7917 与 0.7083，指标不可复现。生产环境再用近似换速度。
+    """
     if name == "qdrant":
         from app.rag.vector_store_qdrant import QdrantVectorStore
 
-        store = QdrantVectorStore(url=url, path=path)
+        store = QdrantVectorStore(url=url, path=path, exact=True)
         if not reuse:
             store.recreate()
         return store
@@ -141,6 +145,16 @@ async def _run(args: argparse.Namespace) -> Path:
         args.vector_store, url=args.qdrant_url, path=args.qdrant_path, reuse=args.qdrant_reuse
     )
     retriever = Retriever(store, embedder)  # type: ignore[arg-type]
+    try:
+        return await _run_with(args, retriever, embedder_label)
+    finally:
+        # Qdrant 本地模式会锁定存储目录：不关掉，下一次评测就打不开同一路径
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
+
+
+async def _run_with(args: argparse.Namespace, retriever: Retriever, embedder_label: str) -> Path:
 
     if args.corpus == "real":
         built = build_corpus(
