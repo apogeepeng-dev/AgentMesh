@@ -30,13 +30,17 @@ class Retriever:
         texts = split_text(text, chunk_size, overlap)
         if not texts:
             return 0
-        # 批编码：真实模型（bge-m3）逐条编码在 CPU 上慢到不可用
+        # 批编码 + 批写入：真实模型与真实向量库下，逐条会慢一个量级
         vectors = await self._embedder.embed_batch(texts)
-        for index, (chunk_text, vector) in enumerate(zip(texts, vectors, strict=True)):
-            await self._store.add(
-                Chunk(id=f"{document_id}-{index}", text=chunk_text, document_id=document_id),
-                vector,
-            )
+        await self._store.add_many(
+            [
+                (
+                    Chunk(id=f"{document_id}-{index}", text=chunk_text, document_id=document_id),
+                    vector,
+                )
+                for index, (chunk_text, vector) in enumerate(zip(texts, vectors, strict=True))
+            ]
+        )
         return len(texts)
 
     async def add_chunks(self, chunks: Sequence[Chunk]) -> int:
@@ -50,11 +54,12 @@ class Retriever:
         vectors = await self._embedder.embed_batch(
             [chunk.embed_text or chunk.text for chunk in chunks]
         )
-        for chunk, vector in zip(chunks, vectors, strict=True):
-            await self._store.add(chunk, vector)
+        await self._store.add_many(list(zip(chunks, vectors, strict=True)))
         return len(chunks)
 
-    async def search(self, query: str, top_k: int = 3) -> list[ScoredChunk]:
-        """查询 → 向量 → top_k 相似分块。"""
+    async def search(
+        self, query: str, top_k: int = 3, filters: dict[str, object] | None = None
+    ) -> list[ScoredChunk]:
+        """查询 → 向量 → top_k 相似分块（可按元数据等值过滤）。"""
         vector = await self._embedder.embed(query)
-        return await self._store.search(vector, top_k)
+        return await self._store.search(vector, top_k, filters=filters)

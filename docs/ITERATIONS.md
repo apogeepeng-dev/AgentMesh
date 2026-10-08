@@ -41,6 +41,11 @@
 | 控制变量救回结论 | 首版对照得出"结构切块更差 12.5pp"，追查发现差距全部来自重叠 | 去掉重叠定长即 0.2917→0.2083 | 2026-10-08 |
 | 重叠的两个坑 | 按整段携带永不生效；按尾部携带会突破尺寸上限，改为放不下就放弃 | 结构 623→664 chunks，R@5 0.1667→0.2083 | 2026-10-08 |
 | 层级一致性 | 编号命名空间 + 脚本一致性校验，修掉跨语言与错挂父级 | 跨节违规恒为 0 | 2026-10-08 |
+| 真实 embedding | 占位哈希换成 bge-m3 本地模型（批量编码 + 懒加载单例） | R@5 0.2917→0.7917、MRR 3.1× | 2026-10-08 |
+| 权重文件名陷阱 | 按惯例过滤 *.safetensors，导致"下载成功"只有 42MB——bge-m3 权重是 pytorch_model.bin | 2166MB 权重 | 2026-10-08 |
+| Qdrant point id 约束 | 只接受整数或合法 UUID，用确定性 UUIDv5 映射保留可读 chunk id | 11 个契约测试先红后绿 | 2026-10-08 |
+| 向量库契约测试 | 同一批用例跑两个实现并要求指标逐位一致，抓出 upsert 语义不一致 | memory/qdrant 指标完全相同 | 2026-10-08 |
+| 检索延迟口径 | 151ms→68ms，但含查询编码约 60ms；报延迟必须说清包含什么 | Qdrant 2.2× | 2026-10-08 |
 
 ---
 
@@ -160,6 +165,63 @@
 ## 2026-10-08
 
 ## 2026-10-08
+
+### [向量库] 接入 Qdrant：语义一致 + 检索延迟减半 + 元数据过滤
+
+> 本次只做向量库替换（内存 → Qdrant）。产品链路接线（知识库 API / 启动建索引）、
+> 混合检索、重排序仍属后续。
+
+- **变更类型**：新增能力（真实向量库）
+- **背景与问题**：`InMemoryVectorStore` 是"Python list + 全量余弦"，没有 ANN 索引、没有持久化、没有元数据过滤、不支持按文档删除。语料从 80 块涨到 500+ 块后，这既是性能问题也是能力缺口（引用溯源需要按 `doc_id`/`lang` 过滤）。
+- **候选方案与取舍**：
+  - **① 部署形态**：Docker 服务端 vs **本地进程内模式**（`QdrantClient(path=...)`）。选后者作默认：它是**真实的 Qdrant 引擎**（Rust 实现），开发/评测/单测都不需要先起容器；服务端用 `url=` 切换，`docker-compose` 里也补了 qdrant 服务。两者共用同一份实现。
+  - **② 接口是否扩展**：只实现已有的 `add`/`search` vs **增加 `add_many` 与 `filters`**。选后者：批量写入是真实向量库的核心收益（一次往返 vs 546 次）；元数据过滤是 Qdrant 的招牌能力，且本项目已有 `doc_id`/`lang`/`section_path` 可用。
+  - **③ 语义对齐**：让两个实现"差不多就行" vs **契约测试逐条对齐**。选后者——**语义不一致会让所有对照实验失真**。因此把内存实现也改成 upsert 覆盖语义，并抽出共用的 `matches_filters`。
+- **实现要点**：
+  1. `VectorStore` 增加 `add_many`（默认逐条，真实库覆写）、`search(..., filters=...)`；新增共用判定 `matches_filters`（`doc_id` 特指 `document_id`）。
+  2. `InMemoryVectorStore` 补 `id → 位置` 索引做 O(1) upsert（原先逐条线性查找，上千 chunk 会退化成 O(n²)）。
+  3. 新增 `QdrantVectorStore`：集合按首次写入的向量长度**惰性创建**、payload 存正文与全部结构元数据、`query_points` 带回 payload、可传 `Filter`、`count` / `delete_document` / `recreate`。
+  4. 同步客户端调用一律包 `asyncio.to_thread`，避免阻塞事件循环。
+  5. 评测 CLI 增加 `--vector-store memory|qdrant`、`--qdrant-path/--qdrant-url/--qdrant-reuse`；报告配置表显示向量库。
+  6. **评测默认先清空集合**：本地持久化模式下集合会留存上一次的点，不清会**静默污染指标**。
+- **改动清单**：
+
+  | 文件 | 位置 | 改了什么 | 为什么 |
+  |---|---|---|---|
+  | `backend/app/rag/vector_store.py` | `VectorStore` / `InMemoryVectorStore` | 新增 `add_many`、`filters`、`matches_filters`；内存实现改 upsert + id 索引 | 两个实现语义必须一致 |
+  | `backend/app/rag/vector_store_qdrant.py` | 新增文件 | Qdrant 实现（惰性建集合、payload 元数据、过滤、批量、持久化、按文档删除） | 真实 ANN + 持久化 + 过滤 |
+  | `backend/app/rag/retriever.py` | `add_document` / `add_chunks` / `search` | 改批写入；`search` 透传 `filters` | 一次往返 vs 上百次 |
+  | `backend/scripts/run_eval.py` | `build_vector_store` / CLI 参数 | `--vector-store` 等四个参数，非复用模式先清集合 | 可复现的对照 |
+  | `backend/app/evaluator/retrieval_runner.py` | 报告配置表 | 显示向量库 | 报告要说明用了什么 |
+  | `backend/app/core/config.py` | `Settings` | 新增 `vector_store`/`qdrant_url`/`qdrant_path`/`qdrant_collection` | 部署配置面 |
+  | `docker-compose.yml` | services / volumes | 新增 `qdrant` 服务与 `qdrant_data` 卷 | 服务端模式一键起 |
+  | `backend/tests/test_vector_store.py` | 新增 21 用例 | 契约测试（同一批用例跑两个实现）+ Qdrant 专有 | 一致性靠测试锁住 |
+- **验证与数据**（真实语料 5 篇 / 24 条标注 / structure / bge-m3）：
+  | 向量库 | chunk 数 | R@5 | MRR | nDCG@5 | 单次检索延迟 |
+  |---|---|---|---|---|---|
+  | memory | 546 | 0.6667 | 0.4299 | 0.4887 | **151.0 ms** |
+  | qdrant（本地持久化） | 546 | 0.6667 | 0.4299 | 0.4887 | **68.4 ms** |
+  - **语义一致性 ✅ 指标逐位相同** → Qdrant 实现正确，不是"能跑就行"
+  - 检索延迟 151.0 → 68.4 ms（**2.2×**）；该数字**含查询编码**（bge-m3 CPU 约 60ms），因此纯向量检索部分的提速更大
+  - Qdrant 点数 546，与 chunk 数一致（校验写入完整）
+  - 测试：`279 → 300 passed`；`ruff check app scripts tests` 全过
+- **踩坑与改进**：
+  1. **Qdrant 的 point id 只接受无符号整数或合法 UUID**，而本项目 `chunk_id` 是可读字符串（`LIMS实验室资质使用手册-0001`）——11 个契约测试一次性全红。修法：**确定性 UUIDv5 映射**（固定命名空间），同一 `chunk_id` 永远得到同一 point id，因此 upsert 与"重新灌库覆盖"都成立；原始可读 id 存 payload 的 `chunk_id` 并在读取时还原。
+  2. **同一 id 覆盖语义原先两边不一致**：Qdrant 天然 upsert，而内存实现是 append（会重复）。契约测试把它暴露出来，已统一为覆盖语义。
+  3. **持久化模式会静默污染评测**：集合留存上一次的点，第二次跑评测就等于"旧语料 + 新语料"混检。修法：评测默认 `recreate()`，只显式传 `--qdrant-reuse` 才复用。
+  4. 内存实现在小语料下**更慢**（151ms vs 68ms）——因为它是 Python 层全量余弦。这条数据说明"Qdrant 的价值在索引与持久化，不在'换个库就更快'的直觉"。
+- **⭐ 面试可用点**：
+  - "接 Qdrant 时 11 个契约测试一下全红，原因很具体：**Qdrant 的 point id 只接受整数或合法 UUID**，而我的 chunk id 是可读字符串。我没有改成 UUID 了事，而是做了**确定性 UUIDv5 映射**——这样同一个 chunk id 永远映射到同一个点，重新灌库是覆盖而不是堆积，同时可读 id 仍能从 payload 还原。"
+  - "我把同一批用例跑在两个向量库实现上，**要求指标逐位相同**。这不是较真：只要两个实现语义有偏差，我前面所有'切片策略 A vs B'的对照实验就全部失真。事实上这个契约测试当场就抓出一个不一致——内存实现是 append、Qdrant 是 upsert，同 id 会重复。"
+  - "换 Qdrant 后单次检索从 151ms 降到 68ms，但这个数字**包含查询编码**（bge-m3 在 CPU 上约 60ms），所以纯向量检索那部分提升更大。我特意把这个口径写清楚——**报延迟必须说清包含什么**，否则就是在用数字误导人。"
+- **待办 / 残留风险**：
+  1. **产品链路尚未接线**：`AgentService` 仍不注册 `knowledge_search` 工具，知识库也没有 API；Qdrant 目前只在评测链路里用。这是主题 1 的下一步（离线建索引 + 启动加载 + 知识库 API）。
+  2. 混合检索（BM25 + 稠密）与重排序未做；bge-m3 的 `sparse_linear.pt` / `colbert_linear.pt` 已随模型下载、尚未使用。
+  3. 结构切块落后定长 12.5pp 的结论仍未解决（建议用 small-to-big 验证）。
+  4. 表格未解析；`estimate_tokens` 仍是启发式。
+  5. `docker-compose.yml` 与 `backend/app/core/config.py` 本次改动与会话前的既有未提交改动**混在一起提交**，如需拆分请 `git reset --soft HEAD~1` 后重新分组。
+
+- **相关文件**：`backend/app/rag/{vector_store,vector_store_qdrant,retriever}.py`、`backend/scripts/run_eval.py`、`backend/app/core/config.py`、`docker-compose.yml`、`backend/tests/test_vector_store.py`
 
 ### [真实 Embedding] 接入 bge-m3：Recall@5 从 0.29 跳到 0.79，但结构切块仍未胜出
 

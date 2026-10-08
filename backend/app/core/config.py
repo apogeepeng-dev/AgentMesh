@@ -6,9 +6,15 @@ Phase 1 只提供骨架；Phase 2 的模型客户端将复用 ``DEFAULT_MODEL_PR
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 把 backend/.env 加载进 os.environ（模型客户端 resolver 通过 os.environ 读 API key）。
+# 注意：pydantic-settings 只把 .env 读进 Settings 对象，并不会写入 os.environ。
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 
 class ModelProvider(BaseModel):
@@ -50,6 +56,16 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     secret_key: str = "dev-secret-change-me-0123456789abcdef"  # 生产环境需覆盖
+    # 数据访问后端：memory（默认，进程内）| sqlite（落盘持久化）
+    dao: str = "memory"
+    # sqlite 模式下的数据库文件路径；缺省用 backend/data/agentmesh.db
+    db_path: str | None = None
+    # 向量库：memory（默认，内存全量余弦）| qdrant（真实向量库）
+    vector_store: str = "memory"
+    # qdrant_url 走服务端；只给 qdrant_path 则用本地进程内持久化模式
+    qdrant_url: str | None = None
+    qdrant_path: str | None = None
+    qdrant_collection: str = "agentmesh_chunks"
 
 
 @lru_cache

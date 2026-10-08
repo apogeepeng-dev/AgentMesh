@@ -68,6 +68,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR), help="真实语料源文档目录")
     parser.add_argument("--evalset", default=str(DEFAULT_EVALSET), help="真实语料标注集 JSONL")
     parser.add_argument(
+        "--vector-store",
+        default="memory",
+        choices=["memory", "qdrant"],
+        help="向量库：memory=内存全量余弦（基线），qdrant=真实向量库（本地或服务端）",
+    )
+    parser.add_argument("--qdrant-url", default=None, help="Qdrant 服务端地址（留空则用本地模式）")
+    parser.add_argument("--qdrant-path", default=None, help="Qdrant 本地持久化目录")
+    parser.add_argument(
+        "--qdrant-reuse",
+        action="store_true",
+        help="复用已有集合（默认每次评测先删集合，避免旧数据污染指标）",
+    )
+    parser.add_argument(
         "--embedder",
         default="hashing",
         choices=["hashing", "bge-m3"],
@@ -110,9 +123,24 @@ def _corpus_reports_to_dicts(reports: list) -> list[dict]:
     ]
 
 
+def build_vector_store(name: str, *, url: str | None, path: str | None, reuse: bool) -> object:
+    """按名称构造向量库；Qdrant 默认先清空集合，保证评测可复现。"""
+    if name == "qdrant":
+        from app.rag.vector_store_qdrant import QdrantVectorStore
+
+        store = QdrantVectorStore(url=url, path=path)
+        if not reuse:
+            store.recreate()
+        return store
+    return InMemoryVectorStore()
+
+
 async def _run(args: argparse.Namespace) -> Path:
     embedder, embedder_label = build_embedder(args.embedder)
-    retriever = Retriever(InMemoryVectorStore(), embedder)
+    store = build_vector_store(
+        args.vector_store, url=args.qdrant_url, path=args.qdrant_path, reuse=args.qdrant_reuse
+    )
+    retriever = Retriever(store, embedder)  # type: ignore[arg-type]
 
     if args.corpus == "real":
         built = build_corpus(
@@ -125,6 +153,7 @@ async def _run(args: argparse.Namespace) -> Path:
         items = load_jsonl(args.evalset)
         extra_config = {
             "corpus_name": f"real:{Path(args.docs_dir).name}",
+            "vector_store": args.vector_store,
             "corpus_reports": _corpus_reports_to_dicts(built.reports),
             "evalset_provenance": {
                 **provenance_summary(items),
@@ -153,7 +182,7 @@ async def _run(args: argparse.Namespace) -> Path:
             chunking=args.chunking,
             max_tokens=args.max_tokens,
             embedder_name=embedder_label,
-            extra_config={"corpus_name": "synthetic"},
+            extra_config={"corpus_name": "synthetic", "vector_store": args.vector_store},
         )
         suite_label = "synthetic"
 

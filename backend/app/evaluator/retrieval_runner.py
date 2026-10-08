@@ -397,6 +397,7 @@ def format_retrieval_report(
         f"| 切块策略 | {cfg.get('chunking', 'fixed')}（chunk_size/overlap = "
         f"{cfg.get('chunk_size')}/{cfg.get('overlap')}，max_tokens = {cfg.get('max_tokens')}） |",
         f"| Embedding | {cfg.get('embedder')} |",
+        f"| 向量库 | {cfg.get('vector_store', 'memory')} |",
         f"| 语料 | {cfg.get('corpus_docs')} 篇 / {cfg.get('corpus_chunks')} 块 |",
         f"| 用例数 | {m.total_queries} |",
         "",
