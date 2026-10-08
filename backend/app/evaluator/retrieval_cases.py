@@ -26,11 +26,17 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class CorpusDoc:
-    """一篇语料文档。"""
+    """一篇语料文档。
+
+    ``source`` / ``page_count`` 供**真实语料**使用（合成语料留空）：
+    引用溯源需要知道内容来自哪个文件、哪一页。
+    """
 
     id: str
     title: str
     text: str
+    source: str = ""
+    page_count: int = 0
 
 
 @dataclass(frozen=True)

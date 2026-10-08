@@ -184,10 +184,12 @@ async def run_retrieval_eval(
     chunk_size: int = 500,
     overlap: int = 50,
     embedder_name: str = "unknown",
+    extra_config: dict[str, Any] | None = None,
 ) -> RetrievalEvalResult:
     """跑完整检索评测。
 
     数据集不自洽（标注在语料中找不到等）时直接抛错，避免产出一组没有意义的数字。
+    ``extra_config`` 用于携带语料构成、标注来源等元信息，由报告渲染。
     """
     eval_cases = list(cases) if cases is not None else load_cases()
     corpus = list(docs) if docs is not None else load_corpus()
@@ -206,23 +208,86 @@ async def run_retrieval_eval(
         for depth in ks
     }
 
+    config: dict[str, Any] = {
+        "k": k,
+        "sweep": ks,
+        "chunk_size": chunk_size,
+        "overlap": overlap,
+        "embedder": embedder_name,
+        "corpus_docs": len(corpus),
+        "corpus_chunks": chunk_count,
+        "chance_recall": {depth: random_recall_baseline(depth, chunk_count) for depth in ks},
+    }
+    if extra_config:
+        config.update(extra_config)
+
     return RetrievalEvalResult(
         metrics=metrics_by_k[k],
         metrics_by_k=metrics_by_k,
         cases=results,
-        config={
-            "k": k,
-            "sweep": ks,
-            "chunk_size": chunk_size,
-            "overlap": overlap,
-            "embedder": embedder_name,
-            "corpus_docs": len(corpus),
-            "corpus_chunks": chunk_count,
-            "chance_recall": {
-                depth: random_recall_baseline(depth, chunk_count) for depth in ks
-            },
-        },
+        config=config,
     )
+
+
+def _corpus_section(result: RetrievalEvalResult) -> list[str]:
+    """渲染语料构成（含被排除文档与原因）——真实语料必须先交代"用了什么、排除了什么"。"""
+    reports = result.config.get("corpus_reports") or []
+    if not reports:
+        return []
+    rows = [
+        "",
+        "## 语料构成",
+        "",
+        "| 来源 | 页数 | 文字页 | 文字页占比 | 清洗后字符 | 页均 | 清洗移除 | 结论 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in reports:
+        verdict = "纳入" if r.get("included") else "排除"
+        rows.append(
+            f"| {r.get('source')} | {r.get('page_count')} | {r.get('text_pages')} | "
+            f"{r.get('text_page_ratio', 0):.0%} | {r.get('chars')} | "
+            f"{r.get('avg_chars_per_text_page', 0):.0f} | "
+            f"{r.get('removed_char_ratio', 0):.1%} | {verdict} |"
+        )
+    excluded = [r for r in reports if not r.get("included")]
+    if excluded:
+        rows += ["", "被排除的文档及原因：", ""]
+        rows += [f"- `{r.get('source')}`：{r.get('reason')}" for r in excluded]
+    degraded = [r for r in reports if r.get("included") and r.get("degraded")]
+    if degraded:
+        rows += ["", "清洗降级的文档（噪声识别可能不可靠）：", ""]
+        rows += [f"- `{r.get('source')}`：{r.get('degraded_reason')}" for r in degraded]
+    return rows
+
+
+def _provenance_section(result: RetrievalEvalResult) -> list[str]:
+    """渲染标注来源——不声明标注来源与审核状态的评测分数是不可信的。"""
+    provenance = result.config.get("evalset_provenance")
+    if not provenance:
+        return []
+    generators = "、".join(
+        f"{name}×{count}" for name, count in (provenance.get("by_generator") or {}).items()
+    )
+    rows = [
+        "",
+        "## 标注来源",
+        "",
+        f"- 生成方式：{generators or '未知'}",
+        f"- 审核状态：已审核 {provenance.get('reviewed', 0)} 条 / "
+        f"未审核 {provenance.get('unreviewed', 0)} 条",
+        f"- 问题与原文的最大公共子串：{provenance.get('max_leak_chars', 0)} 字",
+    ]
+    if provenance.get("note"):
+        rows.append(f"- 说明：{provenance['note']}")
+    if provenance.get("unreviewed", 0) > 0:
+        rows += [
+            "",
+            "> ⚠️ **标注可信度提示**：本报告的标注为**模型自动生成且未经人工审核**。"
+            "自动提问通常比真人提问更贴近文档，因此这里的分数**偏乐观**，"
+            "适合做版本间对比（改前/改后），不宜当作对外宣称的绝对效果。"
+            "建议人工抽检若干条并把 ``reviewed`` 置为 true 后再引用具体数值。",
+        ]
+    return rows
 
 
 def _sweep_table(result: RetrievalEvalResult) -> list[str]:
@@ -293,6 +358,8 @@ def format_retrieval_report(
         f"| 随机基线 Recall@{m.k}（估算） | {chance:.4f} |",
     ]
 
+    lines += _corpus_section(result)
+    lines += _provenance_section(result)
     lines += _sweep_table(result)
 
     lines += [

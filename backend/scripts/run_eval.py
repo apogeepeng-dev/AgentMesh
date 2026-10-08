@@ -2,18 +2,20 @@
 
 用法（在 ``backend/`` 目录下）::
 
-    python -m scripts.run_eval                      # 检索套件，默认 k=5，写入 docs/evals/
-    python -m scripts.run_eval --k 10 --out docs/EVAL.md
-    python -m scripts.run_eval --chunk-size 300 --overlap 60
+    # 合成语料套件：快、确定性、无外部依赖（每次改评测器都该跑）
+    python -m scripts.run_eval
 
-当前只实现 ``retrieval`` 套件：它不依赖真实模型，可反复跑、成本为零，
-适合作为"改前 / 改后"的对照基准。端到端 Agent 套件需要真实模型与预算控制，
-尚未实现（见 docs/ITERATIONS.md 的"待办 / 残留风险"）。
+    # 真实语料套件：需要 data/raw/docs 下的源文档与自动生成的标注集
+    python -m scripts.run_eval --corpus real \
+        --docs-dir data/raw/docs --evalset data/evalset/lims.jsonl --k 5
 
-关于默认 Embedding：
-    默认使用 ``HashingEmbedder``——**字符哈希占位实现，不具备语义能力**，
-    它的作用是给出一个可复现的"现状基线"，用于和后续真实 embedding + 重排序
-    做对照。报告中会显式标注 embedder 名称，避免把基线数字误当成最终效果。
+两个套件分工：
+    - **合成语料**：验证评测管线本身没坏（不受源文档变化影响）；
+    - **真实语料**：产出可用于面试/对比的真实数字（语料规模大，指标区分度更高）。
+
+关于 Embedding：默认 ``HashingEmbedder`` 是**字符哈希占位实现，不具备语义能力**，
+它的作用是给出可复现的"现状基线"。报告中会显式标注 embedder 名称，
+避免把基线数字误当成最终效果。
 """
 
 from __future__ import annotations
@@ -23,13 +25,17 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.evaluator.corpus_loader import build_corpus
+from app.evaluator.evalset import load_jsonl, provenance_summary, to_retrieval_cases
 from app.evaluator.retrieval_runner import format_retrieval_report, run_retrieval_eval
 from app.rag.embedder import Embedder
 from app.rag.retriever import Retriever
 from app.rag.vector_store import InMemoryVectorStore
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUT_DIR = REPO_ROOT / "docs" / "evals"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_OUT_DIR = REPO_ROOT.parent / "docs" / "evals"
+DEFAULT_DOCS_DIR = REPO_ROOT / "data" / "raw" / "docs"
+DEFAULT_EVALSET = REPO_ROOT / "data" / "evalset" / "lims.jsonl"
 
 
 class HashingEmbedder(Embedder):
@@ -46,59 +52,113 @@ class HashingEmbedder(Embedder):
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="AgentMesh 评测入口")
-    parser.add_argument(
-        "--suite",
-        default="retrieval",
-        choices=["retrieval"],
-        help="评测套件（当前仅检索）",
-    )
-    parser.add_argument("--k", type=int, default=5, help="召回深度 k")
+    parser.add_argument("--suite", default="retrieval", choices=["retrieval"], help="评测套件")
+    parser.add_argument("--corpus", default="synthetic", choices=["synthetic", "real"])
+    parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR), help="真实语料源文档目录")
+    parser.add_argument("--evalset", default=str(DEFAULT_EVALSET), help="真实语料标注集 JSONL")
+    parser.add_argument("--k", type=int, default=5, help="主口径召回深度 k")
     parser.add_argument("--chunk-size", type=int, default=500, help="分块大小")
     parser.add_argument("--overlap", type=int, default=50, help="分块重叠")
+    parser.add_argument("--min-text-page-ratio", type=float, default=0.6, help="语料准入门槛")
+    parser.add_argument("--min-avg-chars", type=int, default=200, help="语料准入门槛")
     parser.add_argument(
-        "--out",
-        default=None,
-        help="报告输出路径；缺省写入 docs/evals/retrieval-<时间戳>.md",
+        "--out", default=None, help="报告输出路径；缺省写入 docs/evals/retrieval-<时间戳>.md"
     )
     return parser.parse_args(argv)
 
 
-async def _run_retrieval(args: argparse.Namespace) -> tuple[str, Path]:
+def _corpus_reports_to_dicts(reports: list) -> list[dict]:
+    return [
+        {
+            "source": r.source,
+            "page_count": r.page_count,
+            "text_pages": r.text_pages,
+            "text_page_ratio": r.text_page_ratio,
+            "chars": r.chars,
+            "avg_chars_per_text_page": r.avg_chars_per_text_page,
+            "removed_char_ratio": r.removed_char_ratio,
+            "degraded": r.degraded,
+            "degraded_reason": r.degraded_reason,
+            "included": r.included,
+            "reason": r.reason,
+        }
+        for r in reports
+    ]
+
+
+async def _run(args: argparse.Namespace) -> Path:
     embedder = HashingEmbedder()
     retriever = Retriever(InMemoryVectorStore(), embedder)
 
-    result = await run_retrieval_eval(
-        retriever,
-        k=args.k,
-        chunk_size=args.chunk_size,
-        overlap=args.overlap,
-        embedder_name=f"hashing-{embedder.dim}d（占位基线，无语义）",
-    )
+    if args.corpus == "real":
+        built = build_corpus(
+            args.docs_dir,
+            min_text_page_ratio=args.min_text_page_ratio,
+            min_avg_chars=args.min_avg_chars,
+        )
+        if not built.docs:
+            raise SystemExit(f"没有可用文档：{args.docs_dir}")
+        items = load_jsonl(args.evalset)
+        extra_config = {
+            "corpus_name": f"real:{Path(args.docs_dir).name}",
+            "corpus_reports": _corpus_reports_to_dicts(built.reports),
+            "evalset_provenance": {
+                **provenance_summary(items),
+                "note": f"来源文件 {Path(args.evalset).name}",
+            },
+        }
+        result = await run_retrieval_eval(
+            retriever,
+            cases=to_retrieval_cases(items),
+            docs=built.docs,
+            k=args.k,
+            chunk_size=args.chunk_size,
+            overlap=args.overlap,
+            embedder_name=f"hashing-{embedder.dim}d（占位基线，无语义）",
+            extra_config=extra_config,
+        )
+        suite_label = "real"
+    else:
+        result = await run_retrieval_eval(
+            retriever,
+            k=args.k,
+            chunk_size=args.chunk_size,
+            overlap=args.overlap,
+            embedder_name=f"hashing-{embedder.dim}d（占位基线，无语义）",
+            extra_config={"corpus_name": "synthetic"},
+        )
+        suite_label = "synthetic"
 
     now = datetime.now(UTC)
-    report = format_retrieval_report(result, generated_at=now.strftime("%Y-%m-%d %H:%M UTC"))
+    report = format_retrieval_report(
+        result,
+        generated_at=now.strftime("%Y-%m-%d %H:%M UTC"),
+        title=f"检索评测报告（{suite_label} 语料）",
+    )
 
-    out = Path(args.out) if args.out else DEFAULT_OUT_DIR / f"retrieval-{now:%Y%m%d-%H%M%S}.md"
+    if args.out:
+        out = Path(args.out)
+    else:
+        stamp = f"{now:%Y%m%d-%H%M%S}"
+        out = DEFAULT_OUT_DIR / f"retrieval-{suite_label}-{stamp}.md"
     if not out.is_absolute():
         out = REPO_ROOT / out
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report, encoding="utf-8")
 
     m = result.metrics
-    print(f"[评测] 套件=retrieval  k={m.k}  用例={m.total_queries}")
+    print(f"[评测] 套件={args.suite} 语料={suite_label} k={m.k} 用例={m.total_queries}")
     print(
-        f"[评测] Recall@{m.k}={m.recall_at_k:.4f}  MRR={m.mrr:.4f}  "
-        f"nDCG@{m.k}={m.ndcg_at_k:.4f}  HitRate@{m.k}={m.hit_rate:.4f}"
+        f"[评测] Recall@{m.k}={m.recall_at_k:.4f} MRR={m.mrr:.4f} "
+        f"nDCG@{m.k}={m.ndcg_at_k:.4f} HitRate@{m.k}={m.hit_rate:.4f}"
     )
-    failed = result.failed_cases()
-    print(f"[评测] 未完全命中 {len(failed)}/{m.total_queries} 条（详见报告 badcase 段）")
-    return report, out
+    print(f"[评测] 未完全命中 {len(result.failed_cases())}/{m.total_queries} 条（详见报告）")
+    print(f"[评测] 报告已写入：{out}")
+    return out
 
 
 async def main(argv: list[str] | None = None) -> None:
-    args = _parse_args(argv)
-    _report, out = await _run_retrieval(args)
-    print(f"[评测] 报告已写入：{out}")
+    await _run(_parse_args(argv))
 
 
 if __name__ == "__main__":
