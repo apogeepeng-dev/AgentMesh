@@ -27,6 +27,12 @@ from app.rag.embedder import Embedder
 DEFAULT_MODEL_NAME = "BAAI/bge-m3"
 DEFAULT_BATCH_SIZE = 16
 
+# 权重默认放进 **HuggingFace 标准缓存**（Windows: %USERPROFILE%\.cache\huggingface\hub），
+# 约 2.2GB。为什么不在项目内自建缓存目录：实测手工用 allow_patterns 分两趟下载会漏掉
+# model.safetensors，得到一个"看起来完整、实际缺文件"的本地副本，之后库会去远端反复重试
+# 并报 SSL 错误——那比多占点磁盘糟得多。要走自定义位置请用 cache_dir 参数或 HF_HOME。
+CACHE_DIR_ENV = "AGENTMESH_MODEL_CACHE"
+
 # 中国大陆网络下 HuggingFace 常不可直连；允许用环境变量切镜像。
 # 不在代码里硬编码镜像地址——不同环境可用性不同，应由运行环境决定。
 _HF_MIRROR_HINT = "https://hf-mirror.com"
@@ -59,7 +65,8 @@ class BgeM3Embedder(Embedder):
         self.batch_size = batch_size
         # bge-m3 支持 8192，但对检索片段 1024 已足够，且能显著降低 CPU 耗时
         self.max_length = max_length
-        self.cache_dir = cache_dir
+        # cache_dir 留空即用 HuggingFace 标准缓存；也可用 AGENTMESH_MODEL_CACHE 环境变量指定
+        self.cache_dir = cache_dir or os.environ.get(CACHE_DIR_ENV) or None
         self._model: object | None = None
 
     # ---- 模型加载 ----

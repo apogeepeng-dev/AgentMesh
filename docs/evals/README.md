@@ -48,9 +48,11 @@
 
 ## 怎么复现
 
-**推荐：一条命令跑完整矩阵**（详细说明见 [HOWTO.md](HOWTO.md)）
+**统一用 conda 环境**（与 `backend/environment.yml` 一致，细节见 [HOWTO.md](HOWTO.md)）：
 
 ```powershell
+conda env create -f backend/environment.yml
+conda activate agentmesh
 cd backend
 $env:PYTHONIOENCODING="utf-8"
 
@@ -83,8 +85,10 @@ python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed `
 
 **前置条件（都在 gitignore 内，需自备）**：
 - `backend/data/raw/docs/`：源文档（当前 6 篇 PDF，其中 4 篇通过文字覆盖率筛选）
-- `backend/data/evalset/lims.jsonl`：自动生成的标注集（`scripts/build_evalset.py`）
-- `backend/data/models/`：bge-m3 权重（约 2.2GB，首次自动下载）
+- `backend/data/evalset/lims.jsonl`：自动生成的标注集（`python -m scripts.build_evalset`）
+- bge-m3 权重：约 2.2GB，首次自动下载到 **HuggingFace 标准缓存**
+  （Windows `%USERPROFILE%\.cache\huggingface\hub`）；可用 `HF_HOME` 或
+  `AGENTMESH_MODEL_CACHE` 改位置
 
 ## 报告里各段的意思
 
