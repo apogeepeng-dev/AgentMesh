@@ -50,12 +50,29 @@ class HashingEmbedder(Embedder):
         return vec
 
 
+def build_embedder(name: str) -> tuple[Embedder, str]:
+    """按名称构造 embedding，返回 (实例, 报告里显示的名称)。"""
+    if name == "bge-m3":
+        from app.rag.embedder_bge import BgeM3Embedder
+
+        embedder = BgeM3Embedder()
+        return embedder, f"bge-m3（本地，1024 维，max_length={embedder.max_length}）"
+    hashing = HashingEmbedder()
+    return hashing, f"hashing-{hashing.dim}d（占位基线，无语义）"
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="AgentMesh 评测入口")
     parser.add_argument("--suite", default="retrieval", choices=["retrieval"], help="评测套件")
     parser.add_argument("--corpus", default="synthetic", choices=["synthetic", "real"])
     parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR), help="真实语料源文档目录")
     parser.add_argument("--evalset", default=str(DEFAULT_EVALSET), help="真实语料标注集 JSONL")
+    parser.add_argument(
+        "--embedder",
+        default="hashing",
+        choices=["hashing", "bge-m3"],
+        help="embedding：hashing=字符哈希占位基线，bge-m3=本地语义模型",
+    )
     parser.add_argument(
         "--chunking",
         default="fixed",
@@ -94,7 +111,7 @@ def _corpus_reports_to_dicts(reports: list) -> list[dict]:
 
 
 async def _run(args: argparse.Namespace) -> Path:
-    embedder = HashingEmbedder()
+    embedder, embedder_label = build_embedder(args.embedder)
     retriever = Retriever(InMemoryVectorStore(), embedder)
 
     if args.corpus == "real":
@@ -123,7 +140,7 @@ async def _run(args: argparse.Namespace) -> Path:
             overlap=args.overlap,
             chunking=args.chunking,
             max_tokens=args.max_tokens,
-            embedder_name=f"hashing-{embedder.dim}d（占位基线，无语义）",
+            embedder_name=embedder_label,
             extra_config=extra_config,
         )
         suite_label = "real"
@@ -135,7 +152,7 @@ async def _run(args: argparse.Namespace) -> Path:
             overlap=args.overlap,
             chunking=args.chunking,
             max_tokens=args.max_tokens,
-            embedder_name=f"hashing-{embedder.dim}d（占位基线，无语义）",
+            embedder_name=embedder_label,
             extra_config={"corpus_name": "synthetic"},
         )
         suite_label = "synthetic"

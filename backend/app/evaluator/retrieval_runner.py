@@ -118,6 +118,7 @@ async def index_corpus(
     overlap: int = 50,
     chunking: str = "fixed",
     max_tokens: int = 400,
+    prepend_breadcrumb: bool = True,
 ) -> int:
     """把语料灌入检索器，返回分块总数。
 
@@ -125,6 +126,9 @@ async def index_corpus(
         - ``fixed``（默认）：定长字符切块（``Retriever.add_document``），作为基线
         - ``structure``：结构感知切块（``chunker.chunk_document``），带 section/page 元数据
     两条路径共用同一套检索与评测口径，因此可以直接对照效果。
+
+    ``prepend_breadcrumb``：结构切块时是否把章节路径拼进待嵌入文本。实测这是
+    影响检索效果的关键开关（同章节的 chunk 会共享同一段标题文本）。
     """
     corpus = list(docs) if docs is not None else load_corpus()
 
@@ -132,7 +136,10 @@ async def index_corpus(
         total = 0
         for doc in corpus:
             pages = list(doc.pages) if doc.pages else [doc.text]
-            result = chunk_document(doc.id, doc.title, pages, max_tokens=max_tokens)
+            result = chunk_document(
+                doc.id, doc.title, pages, max_tokens=max_tokens,
+                prepend_breadcrumb=prepend_breadcrumb,
+            )
             total += await retriever.add_chunks(
                 [
                     Chunk(
@@ -217,6 +224,7 @@ async def run_retrieval_eval(
     embedder_name: str = "unknown",
     chunking: str = "fixed",
     max_tokens: int = 400,
+    prepend_breadcrumb: bool = True,
     extra_config: dict[str, Any] | None = None,
 ) -> RetrievalEvalResult:
     """跑完整检索评测。
@@ -240,6 +248,7 @@ async def run_retrieval_eval(
         overlap=overlap,
         chunking=chunking,
         max_tokens=max_tokens,
+        prepend_breadcrumb=prepend_breadcrumb,
     )
     results = [await run_retrieval_case(retriever, case, ks, k) for case in eval_cases]
 
@@ -255,6 +264,7 @@ async def run_retrieval_eval(
         "chunk_size": chunk_size,
         "overlap": overlap,
         "max_tokens": max_tokens,
+        "prepend_breadcrumb": prepend_breadcrumb,
         "embedder": embedder_name,
         "corpus_docs": len(corpus),
         "corpus_chunks": chunk_count,

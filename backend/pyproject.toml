@@ -18,6 +18,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 真实 embedding（bge-m3 本地推理）单独成组：会引入 torch，体积大，
+# 不需要语义检索的环境（如纯跑单测的 CI）可以不装。
+rag = [
+    "sentence-transformers>=6.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",

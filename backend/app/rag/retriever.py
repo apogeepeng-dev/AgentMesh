@@ -27,14 +27,17 @@ class Retriever:
         self, document_id: str, text: str, chunk_size: int = 500, overlap: int = 50
     ) -> int:
         """切分 + 嵌入 + 入库，返回分块数（定长切块，基线路径）。"""
-        chunks = split_text(text, chunk_size, overlap)
-        for i, chunk_text in enumerate(chunks):
-            vector = await self._embedder.embed(chunk_text)
+        texts = split_text(text, chunk_size, overlap)
+        if not texts:
+            return 0
+        # 批编码：真实模型（bge-m3）逐条编码在 CPU 上慢到不可用
+        vectors = await self._embedder.embed_batch(texts)
+        for index, (chunk_text, vector) in enumerate(zip(texts, vectors, strict=True)):
             await self._store.add(
-                Chunk(id=f"{document_id}-{i}", text=chunk_text, document_id=document_id),
+                Chunk(id=f"{document_id}-{index}", text=chunk_text, document_id=document_id),
                 vector,
             )
-        return len(chunks)
+        return len(texts)
 
     async def add_chunks(self, chunks: Sequence[Chunk]) -> int:
         """写入已切好的 chunk（结构感知路径）。
@@ -42,8 +45,12 @@ class Retriever:
         嵌入用 ``embed_text``（含章节面包屑，让向量带上下文），
         存的是 ``text``（纯净原文，供展示与引用）。
         """
-        for chunk in chunks:
-            vector = await self._embedder.embed(chunk.embed_text or chunk.text)
+        if not chunks:
+            return 0
+        vectors = await self._embedder.embed_batch(
+            [chunk.embed_text or chunk.text for chunk in chunks]
+        )
+        for chunk, vector in zip(chunks, vectors, strict=True):
             await self._store.add(chunk, vector)
         return len(chunks)
 

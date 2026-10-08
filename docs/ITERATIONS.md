@@ -161,6 +161,65 @@
 
 ## 2026-10-08
 
+### [真实 Embedding] 接入 bge-m3：Recall@5 从 0.29 跳到 0.79，但结构切块仍未胜出
+
+> 本次只做 embedding 替换（bge-m3 本地推理 + 批量编码）。Qdrant、表格解析、
+> small-to-big 检索均属后续。
+
+- **变更类型**：新增能力（真实语义 embedding）
+- **背景与问题**：此前所有对照都建立在"字符频率哈希"这个**无语义的占位模型**上。它测不出结构切块的价值（见上一条记录），也让人无法判断检索链路的真实水平——**尺子本身是失真的**。
+- **候选方案与取舍**：
+  - **① 本地模型 vs API**：选**本地 bge-m3**。理由：评测语料含企业内部文档，走第三方 API 有合规风险；本地可离线复现、免 key。代价：依赖重（torch）、首次下载 2.2GB。
+  - **② 模型放哪**：系统缓存 vs **项目内 `data/models`**（gitignore）。选后者：可复现、可整体删除、不污染用户目录。
+  - **③ 是否加 instruction 前缀**：不加。bge-m3 的稠密检索是 query/passage 同分布用法；`为这个句子生成表示：` 那套是 bge-v1.5 中文模型的用法，套到 m3 上会掉点。
+  - **④ 批量 vs 逐条**：新增 `Embedder.embed_batch`（默认退化为逐条），真实实现覆写。**逐条编码 500+ chunk 在 CPU 上慢到不可用**，实测批编码 476 chunk 约 130s。
+- **实现要点**：
+  1. `Embedder` 增加 `embed_batch` 抽象（带默认实现，避免破坏既有实现类）。
+  2. 新增 `app/rag/embedder_bge.py`：**懒加载 + 进程级单例**（评测会构造多个 Retriever，反复加载模型会慢到不可用）、向量归一化、批编码放入 `asyncio.to_thread` 避免阻塞事件循环、依赖懒导入（未安装时仍可 import 模块并可单测）。
+  3. `Retriever.add_document` / `add_chunks` 改走批编码。
+  4. CLI 增加 `--embedder hashing|bge-m3`；报告配置表显示 embedding 名称。
+  5. `sentence-transformers` 单独放 `[project.optional-dependencies].rag`——引入 torch、体积大，纯跑单测的 CI 可以不装。
+- **改动清单**：
+
+  | 文件 | 位置 | 改了什么 | 为什么 |
+  |---|---|---|---|
+  | `backend/app/rag/embedder.py` | `Embedder` | 新增 `embed_batch`（默认逐条） | 批编码是真实模型的可用性前提 |
+  | `backend/app/rag/embedder_bge.py` | 新增文件 | bge-m3 本地 embedding（懒加载单例、归一化、批推理、`HF_HUB_DISABLE_XET` 兜底） | 真实语义向量 |
+  | `backend/app/rag/retriever.py` | `add_document` / `add_chunks` | 改为批编码后再入库 | 逐条编码慢到不可用 |
+  | `backend/app/evaluator/retrieval_runner.py` | `index_corpus` / `run_retrieval_eval` | 新增 `prepend_breadcrumb` 开关并写入报告配置 | 面包屑是否进嵌入文本是影响效果的开关 |
+  | `backend/scripts/run_eval.py` | `build_embedder` / `--embedder` | 支持 hashing 与 bge-m3 切换 | 一条命令复现对照 |
+  | `backend/pyproject.toml` | `[project.optional-dependencies].rag` | 登记 `sentence-transformers>=6.0` | 重依赖单独成组 |
+  | `backend/tests/test_embedder_bge.py` | 新增 10 用例 | 归一化、批编码契约、Retriever 走批编码、依赖缺失报错可执行 | **不加载真实模型**，单测不触发 2GB 下载 |
+- **验证与数据**（真实语料 5 篇 / 24 条标注 / k=5）：
+  | 配置 | chunk 数 | R@1 | R@3 | R@5 | MRR | nDCG@5 | 耗时 |
+  |---|---|---|---|---|---|---|---|
+  | hashing + 定长（旧基线） | 476 | 0.1250 | 0.2083 | **0.2917** | 0.1806 | 0.2080 | <1s |
+  | hashing + 结构 | 546 | 0.1250 | 0.2500 | 0.2500 | 0.1806 | 0.1984 | <1s |
+  | **bge-m3 + 定长** | 476 | **0.4167** | **0.6667** | **0.7917** | **0.5590** | **0.6173** | 180s |
+  | bge-m3 + 结构（面包屑开） | 546 | 0.2917 | 0.5417 | 0.6667 | 0.4299 | 0.4887 | 171s |
+  | bge-m3 + 结构（面包屑关） | 546 | 0.3333 | 0.5833 | 0.5833 | 0.4375 | 0.4747 | 170s |
+  | bge-m3 + 结构（面包屑关，mt=300） | 876 | 0.3333 | 0.5833 | 0.6667 | 0.4562 | 0.5351 | 180s |
+  - **换模型带来的提升**：Recall@5 `0.2917 → 0.7917`（**+50.0pp**）、Recall@1 `0.1250 → 0.4167`（**3.3×**）、MRR `0.1806 → 0.5590`（**3.1×**）
+  - 接入自检：1024 维、`‖q‖=1.000000`、语义有效（查询↔相关 0.8591 vs 查询↔不相关 0.4481）
+  - 测试：`269 → 279 passed`；`ruff check app scripts tests` 全过
+- **踩坑与改进**：
+  1. **`snapshot_download` 显示"下载完成"但只有 42MB**：`allow_patterns=["*.safetensors"]` 把权重整个跳过了——**bge-m3 的权重是 `pytorch_model.bin`（2166MB），不是 `model.safetensors`**。这也是 transformers 报"目录里缺少 pytorch_model.bin"的真正原因。教训：**过滤模式要按仓库真实文件列表写**，别按惯例猜。
+  2. **镜像站不支持 HF 的 Xet 存储后端**：`hf-xet` 已安装的情况下走 hf-mirror 会失败。修法：`HF_HUB_DISABLE_XET=1`（已写进 `BgeM3Embedder._load()` 与下载脚本）；另外上一次失败会留下 `.no_exist` 标记，必须清掉否则 hub 会跳过该文件。
+  3. **用 PowerShell 的 `Get-Content/Set-Content` 改 UTF-8 源码，把中文双重编码搞坏了**（`"""评测入口` 变成 `"""璇勬祴鍏ュ彛`）。修法：`git checkout` 恢复后用编辑工具重做。**教训：这个仓库的 UTF-8 文件不要用 PowerShell 文本管道改。**
+  4. **面包屑不是结构切块落后的主因**：关掉它 R@1 与 MRR 略升（0.2917→0.3333、0.4299→0.4375），R@5 反而略降。原先的假设被数据否定。
+- **⭐ 面试可用点**：
+  - "我把占位 embedding 换成 bge-m3，**Recall@5 从 0.29 直接跳到 0.79，MRR 翻了 3 倍**。这之前我做过很多切块策略的对照，但都在一把失真的尺子上量——**先换掉测量工具，再谈优化**，这是我这次最大的收获。"
+  - "接 bge-m3 时踩了两个坑：一是下载显示成功但只有 42MB，因为我按惯例过滤 `*.safetensors`，而 bge-m3 的权重其实是 `pytorch_model.bin`；二是国内镜像不支持 HF 的 Xet 存储后端，要显式禁用。两件事都不是模型的问题，是**环境与约定**的问题——所以我给 `_load()` 里加了兜底，并在单测里断言依赖缺失时报出可执行的安装提示。"
+  - "换到真实语义模型后，结构切块**仍然**落后定长滑动窗口 12.5pp。我没有硬凑结论说'结构切块更好'，而是给了可证的判断：**这次评测只量了检索命中，而结构切块的真正价值是引用溯源、章节上下文和 small-to-big——这些定长切块根本给不了**。要验证它的价值，得换评测目标（端到端答案质量 / 引用正确率），而不是继续调 chunk 参数。"
+- **待办 / 残留风险**：
+  1. **结构切块为何落后仍未定论**：已排除面包屑（关了无改善）、尺寸（mt=300 只改善 MRR）。剩余假设：结构 chunk 平均更短、且**同一 section 内的 chunk 语义高度相似**导致 top-5 被同章节内容挤占。下一步用 small-to-big（小块检索 + 返回父章节）验证——它本就能同时拿到两边的收益。
+  2. **评测目标需要升级**：当前只测 chunk 命中，测不出引用溯源与上下文完整性；应增加"引用正确率 / 端到端答案质量"。
+  3. Qdrant 未接（仍是内存全量余弦）；表格未解析；`estimate_tokens` 仍是启发式。
+  4. bge-m3 的 sparse / colbert 头（`sparse_linear.pt` / `colbert_linear.pt` 已随模型下载）未使用——它们是混合检索与重排序的现成材料。
+  5. 模型体积 2.2GB 位于 `backend/data/models`（gitignore）；换机器需重新下载。
+
+- **相关文件**：`backend/app/rag/{embedder,embedder_bge,retriever}.py`、`backend/app/evaluator/retrieval_runner.py`、`backend/scripts/run_eval.py`、`backend/tests/test_embedder_bge.py`、`backend/pyproject.toml`
+
 ### [检索效果对照] 结构切块接入评测：一次被"控制变量"救回来的结论
 
 > 本次只做两件事：① 把结构切块接入检索评测，产出"结构 vs 定长"对照；② 层级一致性校验 + 语言分轨。表格解析与 bge-m3/Qdrant 仍属后续。
