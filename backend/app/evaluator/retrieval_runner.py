@@ -129,6 +129,10 @@ async def index_corpus(
 
     ``prepend_breadcrumb``：结构切块时是否把章节路径拼进待嵌入文本。实测这是
     影响检索效果的关键开关（同章节的 chunk 会共享同一段标题文本）。
+
+    注意 ``overlap`` 在两种切块下含义一致（**重叠量**）：定长模式下是重叠字符数，
+    结构模式下透传为 ``overlap_tokens``。早先结构模式忽略了该参数、静默使用
+    chunker 的默认值——命令行给了参数却不生效，是典型的配置陷阱。
     """
     corpus = list(docs) if docs is not None else load_corpus()
 
@@ -137,7 +141,11 @@ async def index_corpus(
         for doc in corpus:
             pages = list(doc.pages) if doc.pages else [doc.text]
             result = chunk_document(
-                doc.id, doc.title, pages, max_tokens=max_tokens,
+                doc.id,
+                doc.title,
+                pages,
+                max_tokens=max_tokens,
+                overlap_tokens=overlap,
                 prepend_breadcrumb=prepend_breadcrumb,
             )
             total += await retriever.add_chunks(

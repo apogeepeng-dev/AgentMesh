@@ -34,7 +34,7 @@ DEFAULT_MIN_TOKENS = 80
 # chunk 间重叠：**实测必需**。对照组显示，去掉定长切块的 50 字重叠后
 # Recall@5 从 0.2917 掉到 0.2083；结构切块若无重叠，会因此在对比中"看起来更差"。
 # 重叠的本质是给每个语义单元多次被召回的机会，而不是增大 chunk。
-DEFAULT_OVERLAP_TOKENS = 60
+DEFAULT_OVERLAP_TOKENS = 50
 
 
 def estimate_tokens(text: str) -> int:
