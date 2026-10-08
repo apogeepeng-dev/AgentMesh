@@ -122,6 +122,7 @@ def evaluate_document(
         text=cleaned.text,
         source=path.name,
         page_count=page_count,
+        pages=[p for p in cleaned.pages],
     )
     reason = "纳入语料"
     if cleaned.degraded:

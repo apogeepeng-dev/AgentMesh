@@ -33,6 +33,17 @@ PASSAGE_MIN_CHARS = 80
 PASSAGE_MAX_CHARS = 500
 DEFAULT_MAX_LEAK_CHARS = 8
 
+# "页数类"问题：问某内容在第几页 / 目录对应页码。
+# 这类问题对**检索质量**评测价值低（答案是一个页码，不体现语义匹配能力），
+# 实测自动生成时占比不低（26 条里有 3 条），按要求过滤掉。
+_PAGE_QUERY = re.compile(r"页码|第几页|哪一页|页数|对应.{0,6}页|目录中|出现在第.{0,4}页")
+
+
+def is_page_query(query: str) -> bool:
+    """判断问题是否属于"页数查询"类。"""
+    return bool(_PAGE_QUERY.search(query))
+
+
 _SENTENCE_END = re.compile(r"(?<=[。！？；])")
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -63,6 +74,7 @@ class GenStats:
     rejected_quote_not_found: int = 0
     rejected_leak: int = 0
     rejected_duplicate: int = 0
+    rejected_page_query: int = 0
     errors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, int]:
@@ -74,6 +86,7 @@ class GenStats:
             "rejected_quote_not_found": self.rejected_quote_not_found,
             "rejected_leak": self.rejected_leak,
             "rejected_duplicate": self.rejected_duplicate,
+            "rejected_page_query": self.rejected_page_query,
         }
 
 
@@ -250,6 +263,9 @@ async def generate_with_llm(
             return None
 
         query = parsed["query"]
+        if is_page_query(query):
+            stats.rejected_page_query += 1
+            return None
         leak = leak_chars(query, passage)
         if leak >= max_leak_chars:
             stats.rejected_leak += 1

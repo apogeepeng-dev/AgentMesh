@@ -87,6 +87,18 @@ def to_retrieval_cases(items: list[EvalItem]) -> list[RetrievalCase]:
     ]
 
 
+def filter_page_queries(items: list[EvalItem]) -> tuple[list[EvalItem], int]:
+    """剔除"页数类"标注（问某内容在第几页 / 目录页码）。
+
+    这类问题答案就是一个页码，不体现语义检索能力，按要求从评测集中移除。
+    返回 (保留的条目, 剔除数量)。生成时已过滤，本函数用于清理既有标注集。
+    """
+    from app.evaluator.evalset_gen import is_page_query
+
+    kept = [item for item in items if not is_page_query(item.query)]
+    return kept, len(items) - len(kept)
+
+
 def provenance_summary(items: list[EvalItem]) -> dict[str, Any]:
     """汇总标注来源，供评测报告声明——数字的可信度取决于标注的来源与审核状态。"""
     by_generator: dict[str, int] = {}

@@ -28,8 +28,8 @@ from dataclasses import dataclass, field
 class CorpusDoc:
     """一篇语料文档。
 
-    ``source`` / ``page_count`` 供**真实语料**使用（合成语料留空）：
-    引用溯源需要知道内容来自哪个文件、哪一页。
+    ``source`` / ``page_count`` / ``pages`` 供**真实语料**使用（合成语料留空）：
+    引用溯源需要知道内容来自哪个文件、哪一页，而 ``text`` 拼接后已丢失页边界。
     """
 
     id: str
@@ -37,6 +37,7 @@ class CorpusDoc:
     text: str
     source: str = ""
     page_count: int = 0
+    pages: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

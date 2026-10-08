@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _DIGITS = re.compile(r"\d+")
 
@@ -55,6 +55,9 @@ DEFAULT_AGGRESSIVE_BUDGET = 0.3
 class CleanResult:
     """清洗结果。
 
+    ``pages`` 与输入页**一一对应**（保留页码信息），供结构切块标注引用来源；
+    ``text`` 是拼接后的全文，供不需要页码的场景使用。
+
     ``degraded`` 表示因为"移除量超过预算"而回退（放弃归一化清洗，或整体放弃清洗）；
     上层应把它记录下来——它意味着这篇文档的噪声识别不可靠。
     """
@@ -62,6 +65,7 @@ class CleanResult:
     text: str
     removed_lines: list[tuple[str, int]]
     removed_char_ratio: float
+    pages: list[str] = field(default_factory=list)
     degraded: bool = False
     degraded_reason: str = ""
 
@@ -124,9 +128,13 @@ def _remove_lines(
     noise: dict[str, int],
     *,
     normalize_digits: bool,
-) -> tuple[str, list[tuple[str, int]], float]:
-    """按给定噪声模式移除行与页码，返回 (文本, 被移除行, 移除字符占比)。"""
-    kept_pages: list[str] = []
+) -> tuple[str, list[str], list[tuple[str, int]], float]:
+    """按给定噪声模式移除行与页码。
+
+    返回 (全文, 逐页文本, 被移除行, 移除字符占比)。逐页文本与输入页一一对应，
+    这样页码信息不会在清洗阶段丢失。
+    """
+    page_texts: list[str] = []
     removed: list[tuple[str, int]] = []
     removed_chars = 0
     total_chars = 0
@@ -147,12 +155,11 @@ def _remove_lines(
                 removed.append((line, noise[pattern]))
                 continue
             kept.append(line)
-        if kept:
-            kept_pages.append("\n".join(kept))
+        page_texts.append("\n".join(kept))
 
-    text = _BLANK_LINES.sub("\n\n", "\n\n".join(kept_pages)).strip()
+    text = _BLANK_LINES.sub("\n\n", "\n\n".join(p for p in page_texts if p)).strip()
     ratio = removed_chars / total_chars if total_chars else 0.0
-    return text, _dedupe_removed(removed, normalize_digits), ratio
+    return text, page_texts, _dedupe_removed(removed, normalize_digits), ratio
 
 
 def _dedupe_removed(
@@ -183,17 +190,19 @@ def clean_pages(
     两级清洗，各级受不同松紧的移除预算约束（见模块 docstring）。
     """
     raw_text = _join_raw(pages)
+    raw_pages = ["\n".join(ln.strip() for ln in p.splitlines() if ln.strip()) for p in pages]
 
     # 第 1 级（安全）：完全相同的重复行
     exact = detect_noise_lines(
         pages, normalize_digits=False, min_page_ratio=min_page_ratio, min_pages=min_pages
     )
-    text_level1, removed_level1, ratio_level1 = _remove_lines(
+    text_level1, pages_level1, removed_level1, ratio_level1 = _remove_lines(
         pages, exact, normalize_digits=False
     )
     if ratio_level1 > safe_budget:
         return CleanResult(
             text=raw_text,
+            pages=raw_pages,
             removed_lines=[],
             removed_char_ratio=0.0,
             degraded=True,
@@ -207,12 +216,13 @@ def clean_pages(
     normalized = detect_noise_lines(
         pages, normalize_digits=True, min_page_ratio=min_page_ratio, min_pages=min_pages
     )
-    text_level2, removed_level2, ratio_level2 = _remove_lines(
+    text_level2, pages_level2, removed_level2, ratio_level2 = _remove_lines(
         pages, normalized, normalize_digits=True
     )
     if ratio_level2 > aggressive_budget:
         return CleanResult(
             text=text_level1,
+            pages=pages_level1,
             removed_lines=removed_level1,
             removed_char_ratio=ratio_level1,
             degraded=True,
@@ -224,6 +234,7 @@ def clean_pages(
 
     return CleanResult(
         text=text_level2,
+        pages=pages_level2,
         removed_lines=removed_level2,
         removed_char_ratio=ratio_level2,
     )
