@@ -24,8 +24,10 @@ from app.evaluator.evalset import (
 )
 from app.evaluator.evalset_gen import (
     generate_with_llm,
+    is_valid_category,
     leak_chars,
     longest_common_substring,
+    select_documents,
     select_passages,
     split_passages,
 )
@@ -304,6 +306,67 @@ async def test_generate_uses_injected_category() -> None:
     )
 
     assert items[0].category == "供应商管理"
+
+
+async def test_generate_uses_llm_category() -> None:
+    """单篇大文档跨多个主题时，分类必须来自内容而不是文件名规则。"""
+    payload = json.dumps(
+        {"query": _QUERY_A, "answer_quote": _QUOTE_A, "category": "环境管理"},
+        ensure_ascii=False,
+    )
+    client = StubClient([payload])
+
+    items, _stats = await generate_with_llm([_doc()], client, per_doc=1)  # type: ignore[arg-type]
+
+    assert items[0].category == "环境管理"
+
+
+async def test_generate_falls_back_when_category_is_vague() -> None:
+    payload = json.dumps(
+        {"query": _QUERY_A, "answer_quote": _QUOTE_A, "category": "其他"},
+        ensure_ascii=False,
+    )
+    client = StubClient([payload])
+
+    items, _stats = await generate_with_llm(
+        [_doc()], client, per_doc=1, category_of=lambda _d: "供应商管理"  # type: ignore[arg-type,arg-type]
+    )
+
+    assert items[0].category == "供应商管理"
+
+
+async def test_force_category_overrides_model() -> None:
+    payload = json.dumps(
+        {"query": _QUERY_A, "answer_quote": _QUOTE_A, "category": "环境管理"},
+        ensure_ascii=False,
+    )
+    client = StubClient([payload])
+
+    items, _stats = await generate_with_llm(
+        [_doc()], client, per_doc=1, force_category="可持续发展"  # type: ignore[arg-type]
+    )
+
+    assert items[0].category == "可持续发展"
+
+
+def test_is_valid_category_filters_vague_and_long() -> None:
+    assert is_valid_category("环境管理")
+    assert not is_valid_category("其他")
+    assert not is_valid_category("   ")
+    assert not is_valid_category("这是一个特别特别长的分类名称超过上限")
+
+
+def test_select_documents_by_filename_substring() -> None:
+    docs = [
+        CorpusDoc(id="nio", title="nio", text="x" * 100, source="NIO-2025-ESG.pdf"),
+        CorpusDoc(id="lims", title="lims", text="x" * 100, source="LIMS手册.pdf"),
+    ]
+
+    assert [d.id for d in select_documents(docs, ["NIO"])] == ["nio"]
+    assert [d.id for d in select_documents(docs, ["nio"])] == ["nio"]  # 大小写不敏感
+    assert [d.id for d in select_documents(docs, ["NIO", "LIMS"])] == ["nio", "lims"]
+    assert [d.id for d in select_documents(docs, None)] == ["nio", "lims"]
+    assert select_documents(docs, ["不存在"]) == []
 
 
 async def test_generate_covers_multiple_documents() -> None:

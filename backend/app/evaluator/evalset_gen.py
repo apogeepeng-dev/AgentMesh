@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from app.evaluator.evalset import EvalItem
@@ -59,8 +59,15 @@ _USER_TEMPLATE = """【文档片段】
 1. 该问题的答案必须完整包含在上面片段内；
 2. 必须换一种说法，**不得连续照抄片段中 {max_leak} 个以上的汉字**；
 3. 不要出现"上文""该片段""本文档""这份材料"等指代性说法，问题要能独立成立；
-4. 只输出一个 JSON 对象，不要额外解释：
-{{"query": "问题", "answer_quote": "从片段中原样摘录的一句关键原文"}}"""
+4. 再给这个问题标注**主题分类**：2~6 个汉字，取自片段实际内容
+   （例如"环境管理""员工权益""公司治理""产品安全""供应链管理"），
+   不要用"其他""其它""综合""无"这类空泛词；
+5. 只输出一个 JSON 对象，不要额外解释：
+{{"query": "问题", "answer_quote": "从片段中原样摘录的一句关键原文", "category": "主题分类"}}"""
+
+# 分类合法性：太长的、或空泛词，一律退回按文档归类
+_MAX_CATEGORY_CHARS = 12
+_VAGUE_CATEGORIES = {"其他", "其它", "综合", "无", "未分类", "未知", "其他类"}
 
 
 @dataclass
@@ -196,7 +203,11 @@ def _extract_json(content: str) -> dict[str, str] | None:
     quote = str(data.get("answer_quote", "")).strip()
     if not query or not quote:
         return None
-    return {"query": query, "answer_quote": quote}
+    return {
+        "query": query,
+        "answer_quote": quote,
+        "category": str(data.get("category", "")).strip(),
+    }
 
 
 def select_passages(passages: list[str], count: int) -> list[str]:
@@ -209,6 +220,27 @@ def select_passages(passages: list[str], count: int) -> list[str]:
     return [passages[int(i * step)] for i in range(count)]
 
 
+def select_documents(docs: Sequence[CorpusDoc], includes: Sequence[str] | None) -> list[CorpusDoc]:
+    """按文件名子串筛选要出题的文档（``includes`` 为空则返回全部）。
+
+    用途：语料里混着多份文档时，只针对其中某一份（如单篇 175 页的 ESG 报告）出题。
+    """
+    if not includes:
+        return list(docs)
+    wanted = [token.strip().lower() for token in includes if token.strip()]
+    if not wanted:
+        return list(docs)
+    return [doc for doc in docs if any(token in doc.source.lower() for token in wanted)]
+
+
+def is_valid_category(category: str) -> bool:
+    """判断模型给的主题分类是否可用（过滤空泛词与超长串）。"""
+    text = category.strip()
+    if not text or len(text) > _MAX_CATEGORY_CHARS:
+        return False
+    return text not in _VAGUE_CATEGORIES
+
+
 async def generate_with_llm(
     docs: list[CorpusDoc],
     client: ModelClient,
@@ -218,10 +250,12 @@ async def generate_with_llm(
     max_leak_chars: int = DEFAULT_MAX_LEAK_CHARS,
     concurrency: int = 4,
     category_of: Callable[[CorpusDoc], str] | None = None,
+    force_category: str | None = None,
 ) -> tuple[list[EvalItem], GenStats]:
     """用模型为每篇文档出题，返回 (标注列表, 统计)。
 
     ``client`` 注入是为了可测试：单测传桩客户端，不触网。
+    ``force_category`` 非空时，所有条目标注统一用它（会覆盖模型给的主题分类）。
     """
     stats = GenStats()
     semaphore = asyncio.Semaphore(max(1, concurrency))
@@ -279,7 +313,13 @@ async def generate_with_llm(
             seen_queries.add(key)
             stats.accepted += 1
 
-        category = category_of(doc) if callable(category_of) else doc.title
+        category = force_category or ""
+        if not category and is_valid_category(parsed["category"]):
+            category = parsed["category"]
+        if not category and callable(category_of):
+            category = category_of(doc)
+        if not category:
+            category = doc.title
         return EvalItem(
             id=f"{doc.id}-{index:02d}",
             category=category,
