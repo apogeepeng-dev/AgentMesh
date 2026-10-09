@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.evaluator.console_report import render_bars, render_table
 from app.evaluator.corpus_loader import build_corpus
 from app.evaluator.evalset import load_jsonl, provenance_summary, to_retrieval_cases
 from app.evaluator.retrieval_runner import format_retrieval_report, run_retrieval_eval
@@ -142,6 +143,7 @@ async def run_configs(
     k: int,
     docs_dir: str,
     evalset: str,
+    write_reports: bool = False,
 ) -> list[dict[str, Any]]:
     """跑完配置矩阵，返回每行的指标。语料只解析一次。"""
     print(f"[1/3] 解析语料：{docs_dir}")
@@ -218,15 +220,16 @@ async def run_configs(
                 close()
 
         out = OUT_DIR / f"retrieval-real-{stamp:%Y%m%d-%H%M%S}-{config.key}.md"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(
-            format_retrieval_report(
-                result,
-                generated_at=stamp.strftime("%Y-%m-%d %H:%M UTC"),
-                title=f"检索评测报告（{config.title}）",
-            ),
-            encoding="utf-8",
-        )
+        if write_reports:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(
+                format_retrieval_report(
+                    result,
+                    generated_at=stamp.strftime("%Y-%m-%d %H:%M UTC"),
+                    title=f"检索评测报告（{config.title}）",
+                ),
+                encoding="utf-8",
+            )
 
         metrics = result.metrics
         elapsed = time.time() - started
@@ -250,7 +253,9 @@ async def run_configs(
                 "report": out.name,
             }
         )
-        print(f" R@5={metrics.recall_at_k:.4f} MRR={metrics.mrr:.4f}（{elapsed:.0f}s）→ {out.name}")
+        print(f" R@5={metrics.recall_at_k:.4f} MRR={metrics.mrr:.4f}（{elapsed:.0f}s）")
+        if write_reports:
+            print(f"        → {out.name}")
 
     return rows
 
@@ -321,6 +326,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--k", type=int, default=5, help="主口径 k")
     parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR))
     parser.add_argument("--evalset", default=str(DEFAULT_EVALSET))
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="额外写出逐配置的完整 Markdown 报告与对照表；缺省只在终端出表与图",
+    )
     return parser.parse_args(argv)
 
 
@@ -362,27 +372,56 @@ async def main(argv: list[str] | None = None) -> None:
             print(f"  {index}. {problem}\n")
         sys.exit(2)
 
-    rows = await run_configs(configs, k=args.k, docs_dir=args.docs_dir, evalset=args.evalset)
+    rows = await run_configs(
+        configs,
+        k=args.k,
+        docs_dir=args.docs_dir,
+        evalset=args.evalset,
+        write_reports=args.report,
+    )
 
     now = datetime.now(UTC)
-    comparison = render_comparison(rows, k=args.k, generated_at=now.strftime("%Y-%m-%d %H:%M UTC"))
-    comparison_path = OUT_DIR / f"COMPARISON-{now:%Y%m%d-%H%M%S}.md"
-    comparison_path.write_text(comparison, encoding="utf-8")
-
-    header = (
-        f"\n{'配置':<16}{'chunk':>7}{'R@1':>8}{'R@3':>8}{'R@5':>8}"
-        f"{'MRR':>8}{'nDCG':>8}{'HitRate':>9}{'随机基线':>10}{'未命中':>7}"
-    )
-    print(header)
-    print("-" * (len(header) - 1))
-    for row in rows:
-        print(
-            f"{row['key']:<16}{row['chunks']:>7}{row['recall1']:>8.4f}{row['recall3']:>8.4f}"
-            f"{row['recall5']:>8.4f}{row['mrr']:>8.4f}{row['ndcg']:>8.4f}{row['hit']:>9.4f}"
-            f"{row['chance5']:>10.4f}{row['failed']:>7}"
+    if args.report:
+        comparison = render_comparison(
+            rows, k=args.k, generated_at=now.strftime("%Y-%m-%d %H:%M UTC")
         )
-    print(f"\n对照表已写入：{comparison_path}")
-    print(f"逐配置报告在：{OUT_DIR}")
+        comparison_path = OUT_DIR / f"COMPARISON-{now:%Y%m%d-%H%M%S}.md"
+        comparison_path.parent.mkdir(parents=True, exist_ok=True)
+        comparison_path.write_text(comparison, encoding="utf-8")
+
+    # 终端对照：一张表 + 每个配置一张条形图
+    print()
+    print(render_table(
+        ["配置", "chunk", "R@1", "R@3", "R@5", "MRR", "nDCG", "HitRate", "随机基线", "未命中"],
+        [
+            [
+                row["key"],
+                row["chunks"],
+                f"{row['recall1']:.4f}",
+                f"{row['recall3']:.4f}",
+                f"{row['recall5']:.4f}",
+                f"{row['mrr']:.4f}",
+                f"{row['ndcg']:.4f}",
+                f"{row['hit']:.4f}",
+                f"{row['chance5']:.4f}",
+                row["failed"],
+            ]
+            for row in rows
+        ],
+    ))
+
+    print()
+    print("Recall@5 对照（相对 1.0 满格）")
+    print(render_bars([(row["key"], row["recall5"]) for row in rows], label_width=18))
+    print()
+    print("MRR 对照")
+    print(render_bars([(row["key"], row["mrr"]) for row in rows], label_width=18))
+
+    if args.report:
+        print(f"\n对照表已写入：{comparison_path}")
+        print(f"逐配置报告在：{OUT_DIR}")
+    else:
+        print("\n（未写任何文件；需要完整报告请加 --report）")
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.evaluator.console_report import render_overall
 from app.evaluator.corpus_loader import build_corpus
 from app.evaluator.evalset import load_jsonl, provenance_summary, to_retrieval_cases
 from app.evaluator.retrieval_runner import format_retrieval_report, run_retrieval_eval
@@ -99,7 +100,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-text-page-ratio", type=float, default=0.6, help="语料准入门槛")
     parser.add_argument("--min-avg-chars", type=int, default=200, help="语料准入门槛")
     parser.add_argument(
-        "--out", default=None, help="报告输出路径；缺省写入 docs/evals/retrieval-<时间戳>.md"
+        "--report",
+        nargs="?",
+        const="",
+        default=None,
+        help="额外写出完整 Markdown 报告（可给路径；不给路径则写到 docs/evals/）。"
+        "缺省不写文件，只在终端输出总览表与条形图。",
+    )
+    parser.add_argument(
+        "--out", default=None, help="（兼容旧用法）等同于 --report <路径>"
     )
     return parser.parse_args(argv)
 
@@ -139,7 +148,7 @@ def build_vector_store(name: str, *, url: str | None, path: str | None, reuse: b
     return InMemoryVectorStore()
 
 
-async def _run(args: argparse.Namespace) -> Path:
+async def _run(args: argparse.Namespace) -> Path | None:
     embedder, embedder_label = build_embedder(args.embedder)
     store = build_vector_store(
         args.vector_store, url=args.qdrant_url, path=args.qdrant_path, reuse=args.qdrant_reuse
@@ -154,7 +163,9 @@ async def _run(args: argparse.Namespace) -> Path:
             close()
 
 
-async def _run_with(args: argparse.Namespace, retriever: Retriever, embedder_label: str) -> Path:
+async def _run_with(
+    args: argparse.Namespace, retriever: Retriever, embedder_label: str
+) -> Path | None:
 
     if args.corpus == "real":
         built = build_corpus(
@@ -200,31 +211,31 @@ async def _run_with(args: argparse.Namespace, retriever: Retriever, embedder_lab
         )
         suite_label = "synthetic"
 
-    now = datetime.now(UTC)
-    report = format_retrieval_report(
-        result,
-        generated_at=now.strftime("%Y-%m-%d %H:%M UTC"),
-        title=f"检索评测报告（{suite_label} 语料）",
-    )
+    # 默认只在终端呈现总览表与条形图；需要完整报告（分类指标 + 逐查询明细）时才落盘
+    print(render_overall(result, title=f"检索评测结果（{suite_label} 语料）"))
 
-    if args.out:
-        out = Path(args.out)
+    report_target = args.report if args.report is not None else args.out
+    if report_target is None:
+        return None
+
+    now = datetime.now(UTC)
+    if report_target:
+        out = Path(report_target)
     else:
         stamp = f"{now:%Y%m%d-%H%M%S}"
         out = DEFAULT_OUT_DIR / f"retrieval-{suite_label}-{stamp}.md"
     if not out.is_absolute():
         out = REPO_ROOT / out
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(report, encoding="utf-8")
-
-    m = result.metrics
-    print(f"[评测] 套件={args.suite} 语料={suite_label} k={m.k} 用例={m.total_queries}")
-    print(
-        f"[评测] Recall@{m.k}={m.recall_at_k:.4f} MRR={m.mrr:.4f} "
-        f"nDCG@{m.k}={m.ndcg_at_k:.4f} HitRate@{m.k}={m.hit_rate:.4f}"
+    out.write_text(
+        format_retrieval_report(
+            result,
+            generated_at=now.strftime("%Y-%m-%d %H:%M UTC"),
+            title=f"检索评测报告（{suite_label} 语料）",
+        ),
+        encoding="utf-8",
     )
-    print(f"[评测] 未完全命中 {len(result.failed_cases())}/{m.total_queries} 条（详见报告）")
-    print(f"[评测] 报告已写入：{out}")
+    print(f"\n完整报告已写入：{out}")
     return out
 
 

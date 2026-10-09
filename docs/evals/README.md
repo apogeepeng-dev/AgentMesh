@@ -61,11 +61,14 @@ python -m scripts.run_eval_suite --fast          # 只跑不需要模型的（�
 python -m scripts.run_eval_suite                 # 跑全部（首次含模型加载，约 10 分钟）
 ```
 
-它会：① 开跑前检查前置条件（缺文档/缺标注/缺依赖直接告诉你补什么）→
-② **语料只解析一次**（6 篇 PDF 含 175 页报告，抽取约 90 秒）→ ③ 逐配置落盘报告 →
-④ 打印并写出对照表。
+> **默认不写任何文件**：结果直接以「总览表 + 条形图」呈现在终端。
+> 需要完整报告（分类指标、逐查询明细、badcase）时加 `--report`。
 
-**单配置（想看细节时）**
+它会：① 开跑前检查前置条件（缺文档/缺标注/缺依赖直接告诉你补什么）→
+② **语料只解析一次**（6 篇 PDF 含 175 页报告，抽取约 90 秒）→ ③ 逐配置跑并在终端出图出表 →
+④ 传 `--report` 时额外落盘报告与对照表。
+
+**单配置**
 
 ```powershell
 # 基线：字符哈希 + 定长切块（秒级，不需要模型）
@@ -74,9 +77,13 @@ python -m scripts.run_eval --corpus real --embedder hashing --chunking fixed
 # 当前最优：bge-m3 + 定长切块
 python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed
 
-# 结构感知切块
-python -m scripts.run_eval --corpus real --embedder bge-m3 `
-    --chunking structure --max-tokens 500 --overlap 50
+# 只看 NIO 报告出的题（语料池仍是全部文档，其他文档充当干扰项）
+python -m scripts.run_eval --corpus real `
+    --evalset data/evalset/nio-esg.jsonl `
+    --embedder bge-m3 --chunking fixed
+
+# 想同时留一份文档时
+python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed --report
 
 # 换成 Qdrant（持久化/过滤场景；评测请留意上面的已知问题）
 python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed `
