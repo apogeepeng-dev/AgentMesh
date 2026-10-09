@@ -258,6 +258,50 @@ async def run_retrieval_eval(
         max_tokens=max_tokens,
         prepend_breadcrumb=prepend_breadcrumb,
     )
+    return await evaluate_indexed(
+        retriever,
+        eval_cases,
+        corpus_docs=len(corpus),
+        chunk_count=chunk_count,
+        k=k,
+        sweep=ks,
+        chunking=chunking,
+        chunk_size=chunk_size,
+        overlap=overlap,
+        max_tokens=max_tokens,
+        prepend_breadcrumb=prepend_breadcrumb,
+        embedder_name=embedder_name,
+        extra_config=extra_config,
+    )
+
+
+async def evaluate_indexed(
+    retriever: SupportsRetrieval,
+    cases: Sequence[RetrievalCase],
+    *,
+    corpus_docs: int,
+    chunk_count: int,
+    k: int = 5,
+    sweep: Sequence[int] | None = None,
+    chunking: str = "fixed",
+    chunk_size: int = 500,
+    overlap: int = 50,
+    max_tokens: int = 400,
+    prepend_breadcrumb: bool = True,
+    embedder_name: str = "unknown",
+    extra_config: dict[str, Any] | None = None,
+) -> RetrievalEvalResult:
+    """**对已建好索引的检索器**做测量（不索引）。
+
+    为什么要把"索引"与"测量"拆开：消融实验里四条臂必须共用**同一份 chunk 与同一份
+    向量**，否则效果差异里会混入切块/编码差异。用 :func:`run_retrieval_eval` 每条臂
+    都会重新索引一次（真实语料上光编码就要 7 分钟 × 4 条臂），既慢又可能引入不一致。
+
+    ``chunk_count`` 由调用方给出（因为这里不索引，无法自己数）。
+    """
+    eval_cases = list(cases)
+    ks = sorted({*(sweep if sweep is not None else default_sweep(k)), k})
+
     results = [await run_retrieval_case(retriever, case, ks, k) for case in eval_cases]
 
     metrics_by_k = {
@@ -274,7 +318,7 @@ async def run_retrieval_eval(
         "max_tokens": max_tokens,
         "prepend_breadcrumb": prepend_breadcrumb,
         "embedder": embedder_name,
-        "corpus_docs": len(corpus),
+        "corpus_docs": corpus_docs,
         "corpus_chunks": chunk_count,
         "chance_recall": {depth: random_recall_baseline(depth, chunk_count) for depth in ks},
     }

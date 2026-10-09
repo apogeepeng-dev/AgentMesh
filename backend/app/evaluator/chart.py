@@ -224,6 +224,159 @@ def save_overall_chart(result: Any, path: str | Path, *, title: str | None = Non
     return target
 
 
+def save_ablation_chart(
+    rows: Sequence[dict[str, Any]],
+    path: str | Path,
+    *,
+    k: int,
+    candidate_k: int | None = None,
+) -> Path:
+    """画消融实验性能图（四条臂的分组条形图 + 相对基线增量）。
+
+    为什么单独画一张而不是复用 :func:`save_comparison_chart`：
+    消融实验的关注点是**"加了什么模块、涨了多少"**，所以要
+        ① 把基线单独标出来（灰色，作为参照系）；
+        ② 每个指标上方标出相对基线的增量（pp），一眼看出哪个模块在哪个指标上有效；
+        ③ 右侧配一张"增益归因"图，把重排/混合/组合三者的增益并列，直接看交互效应。
+    """
+    plt = _import_pyplot()
+    labels = configure_fonts()
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not rows:
+        raise ValueError("没有实验数据")
+
+    metrics: list[tuple[str, str]] = [
+        ("R@1", "recall1"),
+        ("R@3", "recall3"),
+        (f"R@{k}", "recall5"),
+        ("MRR", "mrr"),
+        (f"nDCG@{k}", "ndcg"),
+        (f"Hit@{k}", "hit"),
+    ]
+    base = next((r for r in rows if r.get("key") == "baseline"), rows[0])
+    palette = ["#9E9E9E", "#4C78A8", "#F58518", "#54A24B", "#B279A2", "#E45756"]
+
+    figure, (left, right) = plt.subplots(
+        1, 2, figsize=(15.5, 5.6), dpi=140, gridspec_kw={"width_ratios": [2.35, 1.0]}
+    )
+
+    positions = list(range(len(metrics)))
+    width = 0.8 / len(rows)
+    for index, row in enumerate(rows):
+        offsets = [p - 0.4 + width * (index + 0.5) for p in positions]
+        values = [float(row[key]) for _, key in metrics]
+        bars = left.bar(
+            offsets,
+            values,
+            width=width,
+            label=str(row.get("title", row.get("key"))),
+            color=palette[index % len(palette)],
+        )
+        for bar, value, (_, key) in zip(bars, values, metrics, strict=True):
+            delta = value - float(base[key])
+            text = f"{value:.3f}"
+            if row is not base:
+                text += f"\n{delta * 100:+.1f}pp"
+            left.text(
+                bar.get_x() + bar.get_width() / 2,
+                value + 0.015,
+                text,
+                ha="center",
+                va="bottom",
+                fontsize=7.4,
+                linespacing=1.1,
+            )
+
+    chance = float(base.get("chance5", 0.0))
+    if chance > 0:
+        left.axhline(
+            chance,
+            color=_CHANCE_COLOR,
+            linestyle="--",
+            linewidth=1.1,
+            label=f"{labels.get('随机基线', 'random baseline')}@{k} = {chance:.4f}",
+        )
+    left.set_ylim(0, 1.14)
+    left.set_xticks(positions)
+    left.set_xticklabels([name for name, _ in metrics], fontsize=10)
+    left.set_ylabel(labels.get("指标值", "value"))
+    left.grid(axis="y", linestyle=":", alpha=0.5)
+    left.set_axisbelow(True)
+    left.legend(fontsize=8.4, ncols=2, loc="upper left")
+    pool_note = f"　召回池={candidate_k}" if candidate_k else ""
+    left.set_title(
+        labels.get(
+            f"消融实验性能对比（k={k}{pool_note}，柱上为相对基线增量）",
+            f"ablation performance (k={k}{pool_note})",
+        ),
+        fontsize=11.5,
+    )
+
+    # ---- 右：增益归因（看交互效应）----
+    # 注意：左边两组分别是**显示标签**（R@1）与**字段名**（recall1），
+    # 索引用字段名、坐标轴用标签。早期版本把标签当字段名索引，直接 KeyError。
+    gain_keys = [field for _, field in metrics]
+    gain_labels = [name for name, _ in metrics]
+    by_key = {str(r.get("key")): r for r in rows}
+    series: list[tuple[str, dict[str, Any], str]] = []
+    for key, label, color in (
+        ("rerank", labels.get("重排单独", "rerank only"), "#4C78A8"),
+        ("hybrid", labels.get("混合单独", "hybrid only"), "#F58518"),
+        ("hybrid_rerank", labels.get("两者都加", "both"), "#54A24B"),
+    ):
+        if key in by_key:
+            series.append((label, by_key[key], color))
+
+    if series:
+        gain_positions = list(range(len(gain_keys)))
+        gain_width = 0.8 / len(series)
+        for index, (label, row, color) in enumerate(series):
+            offsets = [p - 0.4 + gain_width * (index + 0.5) for p in gain_positions]
+            deltas = [(float(row[key]) - float(base[key])) * 100 for key in gain_keys]
+            right.bar(offsets, deltas, width=gain_width, label=label, color=color)
+        right.axhline(0, color="#444444", linewidth=1.0)
+        right.set_xticks(gain_positions)
+        right.set_xticklabels(gain_labels, fontsize=8.4, rotation=30, ha="right")
+        right.set_ylabel(labels.get("相对基线（百分点）", "delta vs baseline (pp)"))
+        right.grid(axis="y", linestyle=":", alpha=0.5)
+        right.set_axisbelow(True)
+        right.legend(fontsize=8.4)
+        right.set_title(labels.get("增益归因与交互效应", "gain attribution"), fontsize=11)
+
+        if {"rerank", "hybrid", "hybrid_rerank"} <= set(by_key):
+            interaction = [
+                (
+                    float(by_key["hybrid_rerank"][key])
+                    - float(by_key["rerank"][key])
+                    - float(by_key["hybrid"][key])
+                    + float(base[key])
+                )
+                * 100
+                for key in gain_keys
+            ]
+            worst = min(interaction)
+            best = max(interaction)
+            right.text(
+                0.5,
+                -0.30,
+                labels.get(
+                    f"交互差（实际−可加性预期）：{best:+.1f} ~ {worst:+.1f}pp",
+                    f"interaction: {best:+.1f} ~ {worst:+.1f}pp",
+                ),
+                transform=right.transAxes,
+                ha="center",
+                fontsize=8.6,
+                color="#555555",
+            )
+
+    figure.tight_layout()
+    figure.savefig(target, bbox_inches="tight", facecolor="white")
+    plt.close(figure)
+    return target
+
+
 def save_comparison_chart(rows: Sequence[dict[str, Any]], path: str | Path, *, k: int) -> Path:
     """画多配置对照图（分组条形图），返回文件路径。"""
     plt = _import_pyplot()
