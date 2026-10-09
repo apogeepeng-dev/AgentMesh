@@ -37,6 +37,8 @@ dependencies:
       - pypdf>=6.0
       # 向量库（本地进程内模式与 server 模式共用同一客户端）
       - qdrant-client>=1.12
+      # 评测结果出图（matplotlib 默认字体不含中文，代码里会自动探测系统中文字体）
+      - matplotlib>=3.8
       # ---- RAG 可选依赖（与 pyproject [project.optional-dependencies].rag 对齐）----
       # 真实语义 embedding。会拉入 torch（CPU 版），体积较大；
       # 不用语义检索时可以删掉这一行，评测仍可跑 --only baseline。

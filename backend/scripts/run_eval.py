@@ -25,6 +25,7 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.evaluator.chart import save_overall_chart
 from app.evaluator.console_report import render_overall
 from app.evaluator.corpus_loader import build_corpus
 from app.evaluator.evalset import load_jsonl, provenance_summary, to_retrieval_cases
@@ -100,12 +101,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-text-page-ratio", type=float, default=0.6, help="语料准入门槛")
     parser.add_argument("--min-avg-chars", type=int, default=200, help="语料准入门槛")
     parser.add_argument(
+        "--chart",
+        nargs="?",
+        const="",
+        default=None,
+        help="输出结果图 PNG（可给路径；不给路径则写到 docs/evals/charts/）。缺省即输出。",
+    )
+    parser.add_argument("--no-chart", action="store_true", help="不输出图片")
+    parser.add_argument("--table", action="store_true", help="额外在终端打印总览表与条形图")
+    parser.add_argument(
         "--report",
         nargs="?",
         const="",
         default=None,
-        help="额外写出完整 Markdown 报告（可给路径；不给路径则写到 docs/evals/）。"
-        "缺省不写文件，只在终端输出总览表与条形图。",
+        help="额外写出完整 Markdown 报告（分类指标 / k 扫描 / 逐查询明细）",
     )
     parser.add_argument(
         "--out", default=None, help="（兼容旧用法）等同于 --report <路径>"
@@ -211,14 +220,42 @@ async def _run_with(
         )
         suite_label = "synthetic"
 
-    # 默认只在终端呈现总览表与条形图；需要完整报告（分类指标 + 逐查询明细）时才落盘
-    print(render_overall(result, title=f"检索评测结果（{suite_label} 语料）"))
+    # 主产物是**图**；表格与 Markdown 都是可选的补充
+    if args.table:
+        print(render_overall(result, title=f"检索评测结果（{suite_label} 语料）"))
+
+    m = result.metrics
+    print(
+        f"[{suite_label}] 用例 {m.total_queries}  chunk {result.config['corpus_chunks']}  "
+        f"Recall@1={result.metrics_by_k[1].recall_at_k:.4f}  "
+        f"Recall@{m.k}={m.recall_at_k:.4f}  MRR={m.mrr:.4f}  "
+        f"nDCG@{m.k}={m.ndcg_at_k:.4f}  HitRate@{m.k}={m.hit_rate:.4f}  "
+        f"随机基线@{m.k}={result.config['chance_recall'][m.k]:.4f}  "
+        f"未完全命中 {len(result.failed_cases())}/{m.total_queries}"
+    )
+
+    now = datetime.now(UTC)
+    chart_target: str | None = None
+    if not args.no_chart:
+        chart_target = args.chart if args.chart else ""
+
+    if chart_target is not None:
+        if chart_target:
+            chart_path = Path(chart_target)
+        else:
+            stamp = f"{now:%Y%m%d-%H%M%S}"
+            chart_path = DEFAULT_OUT_DIR / "charts" / f"retrieval-{suite_label}-{stamp}.png"
+        if not chart_path.is_absolute():
+            chart_path = REPO_ROOT / chart_path
+        save_overall_chart(
+            result, chart_path, title=f"{suite_label} 语料检索评测"
+        )
+        print(f"结果图：{chart_path}")
 
     report_target = args.report if args.report is not None else args.out
     if report_target is None:
         return None
 
-    now = datetime.now(UTC)
     if report_target:
         out = Path(report_target)
     else:
@@ -235,7 +272,7 @@ async def _run_with(
         ),
         encoding="utf-8",
     )
-    print(f"\n完整报告已写入：{out}")
+    print(f"完整报告：{out}")
     return out
 
 

@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.evaluator.chart import save_comparison_chart
 from app.evaluator.console_report import render_bars, render_table
 from app.evaluator.corpus_loader import build_corpus
 from app.evaluator.evalset import load_jsonl, provenance_summary, to_retrieval_cases
@@ -327,9 +328,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR))
     parser.add_argument("--evalset", default=str(DEFAULT_EVALSET))
     parser.add_argument(
+        "--chart",
+        nargs="?",
+        const="",
+        default=None,
+        help="输出对照图 PNG（可给路径；不给路径则写到 docs/evals/charts/）。缺省即输出。",
+    )
+    parser.add_argument("--no-chart", action="store_true", help="不输出图片")
+    parser.add_argument("--table", action="store_true", help="额外在终端打印对照表与条形图")
+    parser.add_argument(
         "--report",
         action="store_true",
-        help="额外写出逐配置的完整 Markdown 报告与对照表；缺省只在终端出表与图",
+        help="额外写出逐配置的完整 Markdown 报告与对照表",
     )
     return parser.parse_args(argv)
 
@@ -389,39 +399,51 @@ async def main(argv: list[str] | None = None) -> None:
         comparison_path.parent.mkdir(parents=True, exist_ok=True)
         comparison_path.write_text(comparison, encoding="utf-8")
 
-    # 终端对照：一张表 + 每个配置一张条形图
-    print()
-    print(render_table(
-        ["配置", "chunk", "R@1", "R@3", "R@5", "MRR", "nDCG", "HitRate", "随机基线", "未命中"],
-        [
-            [
-                row["key"],
-                row["chunks"],
-                f"{row['recall1']:.4f}",
-                f"{row['recall3']:.4f}",
-                f"{row['recall5']:.4f}",
-                f"{row['mrr']:.4f}",
-                f"{row['ndcg']:.4f}",
-                f"{row['hit']:.4f}",
-                f"{row['chance5']:.4f}",
-                row["failed"],
-            ]
-            for row in rows
-        ],
-    ))
+    # 主产物是**对照图**；表格与 Markdown 都是可选补充
+    for row in rows:
+        print(
+            f"  {row['key']:<16} R@1={row['recall1']:.4f} R@5={row['recall5']:.4f} "
+            f"MRR={row['mrr']:.4f} nDCG={row['ndcg']:.4f} "
+            f"随机基线={row['chance5']:.4f} 未命中={row['failed']}"
+        )
 
-    print()
-    print("Recall@5 对照（相对 1.0 满格）")
-    print(render_bars([(row["key"], row["recall5"]) for row in rows], label_width=18))
-    print()
-    print("MRR 对照")
-    print(render_bars([(row["key"], row["mrr"]) for row in rows], label_width=18))
+    if not args.no_chart:
+        if args.chart:
+            chart_path = Path(args.chart)
+        else:
+            chart_path = OUT_DIR / "charts" / f"comparison-{now:%Y%m%d-%H%M%S}.png"
+        if not chart_path.is_absolute():
+            chart_path = REPO_ROOT / chart_path
+        save_comparison_chart(rows, chart_path, k=args.k)
+        print(f"\n对照图：{chart_path}")
+
+    if args.table:
+        print()
+        print(render_table(
+            ["配置", "chunk", "R@1", "R@3", "R@5", "MRR", "nDCG", "HitRate", "随机基线", "未命中"],
+            [
+                [
+                    row["key"],
+                    row["chunks"],
+                    f"{row['recall1']:.4f}",
+                    f"{row['recall3']:.4f}",
+                    f"{row['recall5']:.4f}",
+                    f"{row['mrr']:.4f}",
+                    f"{row['ndcg']:.4f}",
+                    f"{row['hit']:.4f}",
+                    f"{row['chance5']:.4f}",
+                    row["failed"],
+                ]
+                for row in rows
+            ],
+        ))
+        print()
+        print("Recall@5 对照（相对 1.0 满格）")
+        print(render_bars([(row["key"], row["recall5"]) for row in rows], label_width=18))
 
     if args.report:
         print(f"\n对照表已写入：{comparison_path}")
         print(f"逐配置报告在：{OUT_DIR}")
-    else:
-        print("\n（未写任何文件；需要完整报告请加 --report）")
 
 
 if __name__ == "__main__":
