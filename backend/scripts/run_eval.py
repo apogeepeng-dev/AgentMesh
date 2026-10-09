@@ -2,16 +2,15 @@
 
 用法（在 ``backend/`` 目录下）::
 
-    # 合成语料套件：快、确定性、无外部依赖（每次改评测器都该跑）
+    # 真实语料评测（需要 data/raw/docs 与 data/evalset）
     python -m scripts.run_eval
 
     # 真实语料套件：需要 data/raw/docs 下的源文档与自动生成的标注集
-    python -m scripts.run_eval --corpus real \
+    python -m scripts.run_eval \
         --docs-dir data/raw/docs --evalset data/evalset/lims.jsonl --k 5
 
 两个套件分工：
-    - **合成语料**：验证评测管线本身没坏（不受源文档变化影响）；
-    - **真实语料**：产出可用于面试/对比的真实数字（语料规模大，指标区分度更高）。
+    语料与标注一律来自磁盘：不存在内置数据集，也就不存在"不小心跑在合成数据上"的可能。
 
 关于 Embedding：默认 ``HashingEmbedder`` 是**字符哈希占位实现，不具备语义能力**，
 它的作用是给出可复现的"现状基线"。报告中会显式标注 embedder 名称，
@@ -40,6 +39,28 @@ DEFAULT_DOCS_DIR = REPO_ROOT / "data" / "raw" / "docs"
 DEFAULT_EVALSET = REPO_ROOT / "data" / "evalset" / "lims.jsonl"
 
 
+def resolve_input(path_str: str, *, kind: str) -> Path:
+    """把相对路径按仓库根解析，并在缺失时给出可执行的补救提示。
+
+    不给提示的话，用户看到的是一串 ``FileNotFoundError`` 栈——看不出该补什么。
+    """
+    path = Path(path_str)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    if kind == "docs" and not path.is_dir():
+        raise SystemExit(
+            f"语料目录不存在：{path}\n"
+            "  → 把 PDF / txt / md 放进去（该目录在 .gitignore 内，需自备）"
+        )
+    if kind == "evalset" and not path.is_file():
+        raise SystemExit(
+            f"标注集不存在：{path}\n"
+            "  → 先生成：python -m scripts.build_evalset --include <文档名子串> "
+            "--per-doc 20 --out data/evalset/<名字>.jsonl"
+        )
+    return path
+
+
 class HashingEmbedder(Embedder):
     """字符频率哈希向量（确定性、无语义）——仅作为基线占位。"""
 
@@ -66,9 +87,8 @@ def build_embedder(name: str) -> tuple[Embedder, str]:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="AgentMesh 评测入口")
     parser.add_argument("--suite", default="retrieval", choices=["retrieval"], help="评测套件")
-    parser.add_argument("--corpus", default="synthetic", choices=["synthetic", "real"])
-    parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR), help="真实语料源文档目录")
-    parser.add_argument("--evalset", default=str(DEFAULT_EVALSET), help="真实语料标注集 JSONL")
+    parser.add_argument("--docs-dir", default=str(DEFAULT_DOCS_DIR), help="语料源文档目录")
+    parser.add_argument("--evalset", default=str(DEFAULT_EVALSET), help="标注集 JSONL")
     parser.add_argument(
         "--vector-store",
         default="memory",
@@ -176,16 +196,29 @@ async def _run_with(
     args: argparse.Namespace, retriever: Retriever, embedder_label: str
 ) -> Path | None:
 
-    if args.corpus == "real":
-        built = build_corpus(
-            args.docs_dir,
-            min_text_page_ratio=args.min_text_page_ratio,
-            min_avg_chars=args.min_avg_chars,
-        )
-        if not built.docs:
-            raise SystemExit(f"没有可用文档：{args.docs_dir}")
-        items = load_jsonl(args.evalset)
-        extra_config = {
+    built = build_corpus(
+        resolve_input(args.docs_dir, kind="docs"),
+        min_text_page_ratio=args.min_text_page_ratio,
+        min_avg_chars=args.min_avg_chars,
+    )
+    if not built.docs:
+        raise SystemExit(f"没有可用文档：{args.docs_dir}")
+    evalset_path = resolve_input(args.evalset, kind="evalset")
+    items = load_jsonl(evalset_path)
+    print(f"语料：{len(built.docs)} 篇 / {sum(len(d.text) for d in built.docs)} 字"
+          f"（来源 {Path(args.docs_dir).name}）")
+    print(f"标注：{len(items)} 条（来源 {evalset_path.name}）")
+    result = await run_retrieval_eval(
+        retriever,
+        cases=to_retrieval_cases(items),
+        docs=built.docs,
+        k=args.k,
+        chunk_size=args.chunk_size,
+        overlap=args.overlap,
+        chunking=args.chunking,
+        max_tokens=args.max_tokens,
+        embedder_name=embedder_label,
+        extra_config={
             "corpus_name": f"real:{Path(args.docs_dir).name}",
             "vector_store": args.vector_store,
             "corpus_reports": _corpus_reports_to_dicts(built.reports),
@@ -193,40 +226,16 @@ async def _run_with(
                 **provenance_summary(items),
                 "note": f"来源文件 {Path(args.evalset).name}",
             },
-        }
-        result = await run_retrieval_eval(
-            retriever,
-            cases=to_retrieval_cases(items),
-            docs=built.docs,
-            k=args.k,
-            chunk_size=args.chunk_size,
-            overlap=args.overlap,
-            chunking=args.chunking,
-            max_tokens=args.max_tokens,
-            embedder_name=embedder_label,
-            extra_config=extra_config,
-        )
-        suite_label = "real"
-    else:
-        result = await run_retrieval_eval(
-            retriever,
-            k=args.k,
-            chunk_size=args.chunk_size,
-            overlap=args.overlap,
-            chunking=args.chunking,
-            max_tokens=args.max_tokens,
-            embedder_name=embedder_label,
-            extra_config={"corpus_name": "synthetic", "vector_store": args.vector_store},
-        )
-        suite_label = "synthetic"
+        },
+    )
 
     # 主产物是**图**；表格与 Markdown 都是可选的补充
     if args.table:
-        print(render_overall(result, title=f"检索评测结果（{suite_label} 语料）"))
+        print(render_overall(result, title="检索评测结果（真实语料）"))
 
     m = result.metrics
     print(
-        f"[{suite_label}] 用例 {m.total_queries}  chunk {result.config['corpus_chunks']}  "
+        f"[real] 用例 {m.total_queries}  chunk {result.config['corpus_chunks']}  "
         f"Recall@1={result.metrics_by_k[1].recall_at_k:.4f}  "
         f"Recall@{m.k}={m.recall_at_k:.4f}  MRR={m.mrr:.4f}  "
         f"nDCG@{m.k}={m.ndcg_at_k:.4f}  HitRate@{m.k}={m.hit_rate:.4f}  "
@@ -244,11 +253,11 @@ async def _run_with(
             chart_path = Path(chart_target)
         else:
             stamp = f"{now:%Y%m%d-%H%M%S}"
-            chart_path = DEFAULT_OUT_DIR / "charts" / f"retrieval-{suite_label}-{stamp}.png"
+            chart_path = DEFAULT_OUT_DIR / "charts" / f"retrieval-real-{stamp}.png"
         if not chart_path.is_absolute():
             chart_path = REPO_ROOT / chart_path
         save_overall_chart(
-            result, chart_path, title=f"{suite_label} 语料检索评测"
+            result, chart_path, title="真实语料检索评测"
         )
         print(f"结果图：{chart_path}")
 
@@ -260,7 +269,7 @@ async def _run_with(
         out = Path(report_target)
     else:
         stamp = f"{now:%Y%m%d-%H%M%S}"
-        out = DEFAULT_OUT_DIR / f"retrieval-{suite_label}-{stamp}.md"
+        out = DEFAULT_OUT_DIR / f"retrieval-real-{stamp}.md"
     if not out.is_absolute():
         out = REPO_ROOT / out
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -268,7 +277,7 @@ async def _run_with(
         format_retrieval_report(
             result,
             generated_at=now.strftime("%Y-%m-%d %H:%M UTC"),
-            title=f"检索评测报告（{suite_label} 语料）",
+            title="检索评测报告（真实语料）",
         ),
         encoding="utf-8",
     )

@@ -169,7 +169,7 @@ async def main(argv: list[str] | None = None) -> None:
     print()
     print("下一步：用该标注集跑评测（语料池可与出题范围不同）")
     print(
-        f"  python -m scripts.run_eval --corpus real --evalset {out} "
+        f"  python -m scripts.run_eval --evalset {out} "
         "--embedder bge-m3 --chunking fixed"
     )
 

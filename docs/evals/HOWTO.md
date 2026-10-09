@@ -159,24 +159,21 @@ cd backend
 $env:PYTHONIOENCODING="utf-8"
 
 # 基线：字符哈希 + 定长切块（秒级，不需要模型）
-python -m scripts.run_eval --corpus real --embedder hashing --chunking fixed
+python -m scripts.run_eval --embedder hashing --chunking fixed
 
 # 当前最优：bge-m3 + 定长切块
-python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed
+python -m scripts.run_eval --embedder bge-m3 --chunking fixed
 
 # 结构感知切块（可调 token 上限与重叠）
-python -m scripts.run_eval --corpus real --embedder bge-m3 `
+python -m scripts.run_eval --embedder bge-m3 `
     --chunking structure --max-tokens 500 --overlap 50
 
-# 内置合成语料（不需要任何外部文件，用来验证评测器本身没坏）
-python -m scripts.run_eval --corpus synthetic
 ```
 
 常用参数：
 
 | 参数 | 作用 |
 |---|---|
-| `--corpus real\|synthetic` | real=真实文档；synthetic=内置合成语料（不需要任何文件，快） |
 | `--embedder hashing\|bge-m3` | 换 embedding |
 | `--chunking fixed\|structure` | 定长 vs 章节感知切块 |
 | `--max-tokens N` | 结构切块的 chunk 上限（token 估算） |

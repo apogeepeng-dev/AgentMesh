@@ -20,8 +20,6 @@ from typing import Any, Protocol
 from app.evaluator.retrieval_cases import (
     CorpusDoc,
     RetrievalCase,
-    load_cases,
-    load_corpus,
     normalize,
     validate_dataset,
 )
@@ -113,7 +111,7 @@ def default_sweep(k: int) -> list[int]:
 
 async def index_corpus(
     retriever: SupportsRetrieval,
-    docs: Sequence[CorpusDoc] | None = None,
+    docs: Sequence[CorpusDoc],
     chunk_size: int = 500,
     overlap: int = 50,
     chunking: str = "fixed",
@@ -121,6 +119,9 @@ async def index_corpus(
     prepend_breadcrumb: bool = True,
 ) -> int:
     """把语料灌入检索器，返回分块总数。
+
+    ``docs`` 必传：语料一律来自真实文档（``corpus_loader.build_corpus``），
+    不存在"内置合成语料"的默认路径。
 
     ``chunking``：
         - ``fixed``（默认）：定长字符切块（``Retriever.add_document``），作为基线
@@ -131,10 +132,9 @@ async def index_corpus(
     影响检索效果的关键开关（同章节的 chunk 会共享同一段标题文本）。
 
     注意 ``overlap`` 在两种切块下含义一致（**重叠量**）：定长模式下是重叠字符数，
-    结构模式下透传为 ``overlap_tokens``。早先结构模式忽略了该参数、静默使用
-    chunker 的默认值——命令行给了参数却不生效，是典型的配置陷阱。
+    结构模式下透传为 ``overlap_tokens``。
     """
-    corpus = list(docs) if docs is not None else load_corpus()
+    corpus = list(docs)
 
     if chunking == "structure":
         total = 0
@@ -223,8 +223,8 @@ async def run_retrieval_case(
 
 async def run_retrieval_eval(
     retriever: SupportsRetrieval,
-    cases: Sequence[RetrievalCase] | None = None,
-    docs: Sequence[CorpusDoc] | None = None,
+    cases: Sequence[RetrievalCase],
+    docs: Sequence[CorpusDoc],
     k: int = 5,
     sweep: Sequence[int] | None = None,
     chunk_size: int = 500,
@@ -240,8 +240,8 @@ async def run_retrieval_eval(
     数据集不自洽（标注在语料中找不到等）时直接抛错，避免产出一组没有意义的数字。
     ``extra_config`` 用于携带语料构成、标注来源等元信息，由报告渲染。
     """
-    eval_cases = list(cases) if cases is not None else load_cases()
-    corpus = list(docs) if docs is not None else load_corpus()
+    eval_cases = list(cases)
+    corpus = list(docs)
 
     problems = validate_dataset(corpus, eval_cases)
     if problems:

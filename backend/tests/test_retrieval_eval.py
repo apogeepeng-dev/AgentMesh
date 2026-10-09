@@ -2,12 +2,18 @@
 
 分两层：
     - **桩检索器**：精确控制返回结果，断言评测口径（命中 / 未命中 / badcase 明细）正确；
-    - **真实检索器**：跑通全量数据集，验证管线与报告生成（不追求分数，只保证不崩）。
+    - **真实管线**：用临时目录造真实文档 + 标注集，跑通
+      ``build_corpus → load_jsonl → run_retrieval_eval`` 全链路（不追求分数，只保证不崩）。
+      评测已不再内置合成语料，所以这里显式造数据，而不是依赖默认数据集。
 """
 
 from __future__ import annotations
 
-from app.evaluator.retrieval_cases import CorpusDoc, RetrievalCase, load_cases, load_corpus
+from pathlib import Path
+
+from app.evaluator.corpus_loader import build_corpus
+from app.evaluator.evalset import EvalItem, dump_jsonl, load_jsonl, to_retrieval_cases
+from app.evaluator.retrieval_cases import CorpusDoc, RetrievalCase
 from app.evaluator.retrieval_runner import (
     covered_quotes,
     default_sweep,
@@ -149,18 +155,52 @@ async def test_report_contains_expected_sections() -> None:
     assert "c2" in report  # 失败用例出现在明细里
 
 
-async def test_real_retriever_smoke_full_dataset() -> None:
-    """真实检索器 + 占位 embedding 跑全量数据集：管线可跑通、报告可生成。"""
+async def test_real_pipeline_from_disk(tmp_path: Path) -> None:
+    """真实管线端到端：临时目录造文档 + 标注集 → 建语料 → 读标注 → 跑评测 → 出报告。
+
+    评测已不内置合成语料，所以这里显式造一份"磁盘上的真实数据"，
+    验证 corpus_loader / evalset / runner 三者的衔接（含语料构成与标注来源元信息）。
+    """
+    text = (
+        "供应商须在提交申请时上传营业执照、IATF 16949 体系证书与 PPAP 文件包，"
+        "由采购部门完成资质初筛后流转至质量部门复核，复核不通过的须写明驳回理由。"
+    ) * 5
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "手册.txt").write_text(text, encoding="utf-8")
+
+    evalset_path = tmp_path / "set.jsonl"
+    dump_jsonl(
+        [
+            EvalItem(
+                id="c1",
+                category="供应商管理",
+                query="资质初筛由哪个部门负责？",
+                relevant_quotes=["采购部门完成资质初筛后流转至质量部门复核"],
+                source_doc="手册.txt",
+                generated_by="test",
+            )
+        ],
+        evalset_path,
+    )
+
+    built = build_corpus(docs_dir)
+    items = load_jsonl(evalset_path)
     retriever = Retriever(InMemoryVectorStore(), HashingEmbedder())
 
-    result = await run_retrieval_eval(retriever, k=5, embedder_name="hashing-test")
+    result = await run_retrieval_eval(
+        retriever,
+        cases=to_retrieval_cases(items),
+        docs=built.docs,
+        k=5,
+        embedder_name="hashing-test",
+        extra_config={"corpus_reports": [{"source": "手册.txt", "included": True}]},
+    )
 
-    assert result.metrics.total_queries == len(load_cases())
-    assert 0.0 <= result.metrics.recall_at_k <= 1.0
-    assert 0.0 <= result.metrics.mrr <= 1.0
-    assert 0.0 <= result.metrics.ndcg_at_k <= 1.0
-    assert result.config["corpus_docs"] == len(load_corpus())
+    assert result.metrics.total_queries == 1
+    assert result.config["corpus_docs"] == 1
     assert result.config["corpus_chunks"] > 0
+    assert 0.0 <= result.metrics.recall_at_k <= 1.0
     assert "hashing-test" in format_retrieval_report(result, generated_at="t")
 
 

@@ -72,21 +72,21 @@ python -m scripts.run_eval_suite                 # 跑全部（首次含模型�
 
 ```powershell
 # 基线：字符哈希 + 定长切块（秒级，不需要模型）
-python -m scripts.run_eval --corpus real --embedder hashing --chunking fixed
+python -m scripts.run_eval --embedder hashing --chunking fixed
 
 # 当前最优：bge-m3 + 定长切块
-python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed
+python -m scripts.run_eval --embedder bge-m3 --chunking fixed
 
 # 只看 NIO 报告出的题（语料池仍是全部文档，其他文档充当干扰项）
-python -m scripts.run_eval --corpus real `
+python -m scripts.run_eval `
     --evalset data/evalset/nio-esg.jsonl `
     --embedder bge-m3 --chunking fixed
 
 # 想同时留一份文档时
-python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed --report
+python -m scripts.run_eval --embedder bge-m3 --chunking fixed --report
 
 # 换成 Qdrant（持久化/过滤场景；评测请留意上面的已知问题）
-python -m scripts.run_eval --corpus real --embedder bge-m3 --chunking fixed `
+python -m scripts.run_eval --embedder bge-m3 --chunking fixed `
     --vector-store qdrant --qdrant-path data/qdrant_eval
 ```
 

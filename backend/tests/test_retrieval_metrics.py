@@ -131,9 +131,21 @@ def test_random_baseline_edge_cases() -> None:
     assert random_recall_baseline(5, 8, relevant_chunks=0) == 0.0
 
 
-def test_builtin_dataset_is_self_consistent() -> None:
-    """内置数据集的每条标注都必须能在语料中找到，否则该用例永远不可能命中。"""
-    assert validate_dataset() == []
+def test_validate_accepts_well_formed_dataset() -> None:
+    """自洽的数据集必须零问题（校验的是传入的那一份，没有内置默认值）。"""
+    corpus = [
+        CorpusDoc(id="d1", title="t", text="供应商须提交营业执照与 PPAP 文件包。"),
+    ]
+    cases = [
+        RetrievalCase(
+            id="c1",
+            category="采购",
+            query="要提交什么？",
+            relevant_quotes=["营业执照与 PPAP 文件包"],
+        )
+    ]
+
+    assert validate_dataset(corpus, cases) == []
 
 
 def test_validation_detects_broken_labels() -> None:
