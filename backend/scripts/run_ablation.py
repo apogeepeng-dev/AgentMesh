@@ -14,8 +14,10 @@
        否则"效果差异"里会混入切块/编码差异。为此测量走
        :func:`app.evaluator.retrieval_runner.evaluate_indexed`（只测量、不索引）。
     2. **只改一个变量**：`+重排` 只加 reranker；`+混合` 只加 BM25。
-    3. **预期要分开看**：重排只改顺序、不改候选集，所以 **Recall@k 不该变**，
-       受益的是 Recall@1 / MRR / nDCG。若 Recall@5 也变了，说明实验有问题。
+    3. **重排既改排序也可能改召回**：召回池（``--candidate-k``，默认 20）大于 k 时，
+       重排是"从 20 条里重新挑 5 条"，因此 Recall@k 也会上升。
+       （最初我写成"重排只改顺序、Recall@k 不该变"——那是**召回池 == k** 才成立的特殊情况，
+       被本轮数据推翻后已改正。）
     4. **同时报交互效应**：`两者都加` 与"两个单项增益之和"的差，
        用于判断两个模块是否互补（正交互）还是互相抵消。
 """
@@ -247,8 +249,11 @@ def render_ablation_table(rows: list[dict[str, Any]], *, k: int, candidate_k: in
         "",
         "## 怎么读这张表",
         "",
-        f"- **重排只改顺序**：`+重排` 行的 Recall@{k}（最终返回数）**不应变化**，"
-        "受益的是 Recall@1 / MRR / nDCG。若 Recall@k 也变了，说明实验设置有问题。",
+        f"- **重排改的是「从候选池里挑哪 {k} 条」**：本实验召回池 "
+        f"{candidate_k} > k={k}，所以 `+重排` 行的 Recall@{k} **也会上升**——"
+        f"它能把原本排在第 {k + 1}~{candidate_k} 位的正确 chunk 提进前 {k}。",
+        f"- 只有当**召回池 == k**时，重排才是「只改顺序、不动 Recall@{k}」。"
+        "所以看到 Recall@k 上升不代表实验有问题，而说明重排在同时改善召回与排序。",
         "- **混合改候选集**：`+混合` 行才会动 Recall@k，因为它把 BM25 能找到、"
         "稠密向量找不到的 chunk 拉进了候选。",
         "- **未完全命中**列下降多少，比均值更能说明问题（均值会被已命中的多数用例稀释）。",
@@ -338,6 +343,10 @@ async def _run_arms(args: argparse.Namespace) -> None:
             f"R@5={row['recall5']:.4f} MRR={row['mrr']:.4f} "
             f"nDCG={row['ndcg']:.4f} 未命中={row['failed']} ({elapsed:.0f}s)"
         )
+
+    # 合并先前结果（断网/中断后补齐剩余臂时用），本次测量结果优先级更高
+    if args.merge:
+        rows = _merge_rows(_load_rows(args.merge), rows)
 
     # ---- 产物：图 + 表 ----
     from app.evaluator.chart import save_ablation_chart

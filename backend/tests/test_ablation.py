@@ -92,10 +92,18 @@ def test_ablation_table_includes_interaction_with_all_arms() -> None:
     assert "| Recall@5 | +0.00 |" in table
 
 
-def test_ablation_table_notes_that_rerank_should_not_change_recall() -> None:
+def test_ablation_table_explains_rerank_also_affects_recall_when_pool_exceeds_k() -> None:
+    """回归：说明文字必须区分「召回池 > k」与「召回池 == k」。
+
+    最初这里写的是"重排只改顺序、Recall@k 不应变化"，但本轮实测
+    `+重排` 的 Recall@5 从 0.8376 涨到 0.9188——因为召回池 20 > k=5 时，
+    重排是"从 20 条里重新挑 5 条"，本来就会提升召回。说法已改正。
+    """
     table = render_ablation_table([_BASE, _RERANK], k=5, candidate_k=20)
 
-    assert "重排只改顺序" in table
+    assert "召回池 20 > k=5" in table
+    assert "也会上升" in table
+    assert "重排只改顺序" not in table  # 旧说法必须消失，避免与实际数据矛盾
 
 
 def test_ablation_chart_writes_png_with_all_arms(tmp_path: Path) -> None:
