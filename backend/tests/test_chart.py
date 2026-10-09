@@ -17,6 +17,7 @@ from app.evaluator.chart import (
     resolve_cjk_font,
     save_comparison_chart,
     save_overall_chart,
+    summarise_hits,
 )
 from app.evaluator.retrieval_metrics import RetrievalMetrics
 
@@ -77,6 +78,56 @@ def test_resolve_cjk_font_returns_name_or_none() -> None:
     font = resolve_cjk_font()
 
     assert font is None or isinstance(font, str)
+
+
+def test_summarise_hits_uses_exact_counts_not_recall() -> None:
+    """回归：早期版本用 ``Recall × 查询数`` 当"完全命中数"，并把部分覆盖算成完全覆盖。
+
+    这里构造 4 条查询：2 条完全覆盖、1 条只覆盖一半、1 条完全未命中。
+    Recall = (1+1+0.5+0)/4 = 0.625，HitRate = 3/4 = 0.75。
+    正确分类必须是 2/1/1——若按 ``Recall × 4 = 2.5 → 2`` 会把"部分覆盖"错算进"完全覆盖"。
+    """
+    result = _result()
+    result.metrics = RetrievalMetrics(
+        k=5, total_queries=4, recall_at_k=0.625, mrr=0.5, ndcg_at_k=0.6, hit_rate=0.75
+    )
+    result.cases = [object(), object()]  # 2 条未完全命中（含那条部分覆盖的）
+
+    summary = summarise_hits(result)
+
+    assert (summary.fully, summary.partial, summary.zero) == (2, 1, 1)
+    assert summary.total == 4
+
+
+def test_summarise_hits_all_fully_covered() -> None:
+    result = _result()
+    result.metrics = RetrievalMetrics(
+        k=5, total_queries=10, recall_at_k=1.0, mrr=1.0, ndcg_at_k=1.0, hit_rate=1.0
+    )
+    result.cases = []
+
+    summary = summarise_hits(result)
+
+    assert (summary.fully, summary.partial, summary.zero) == (10, 0, 0)
+
+
+def test_summarise_hits_all_missed() -> None:
+    result = _result()
+    result.metrics = RetrievalMetrics(
+        k=5, total_queries=6, recall_at_k=0.0, mrr=0.0, ndcg_at_k=0.0, hit_rate=0.0
+    )
+    result.cases = [object()] * 6
+
+    summary = summarise_hits(result)
+
+    assert (summary.fully, summary.partial, summary.zero) == (0, 0, 6)
+
+
+def test_hit_summary_sizes_never_empty() -> None:
+    """全 0 时给饼图一个占位，避免 matplotlib 抛异常。"""
+    from app.evaluator.chart import HitSummary
+
+    assert HitSummary(0, 0, 0).sizes() == [1]
 
 
 def test_save_overall_chart_writes_png(tmp_path: Path) -> None:
