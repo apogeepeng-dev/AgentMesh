@@ -37,6 +37,7 @@ class Agent:
         event_stream: EventStreamProcessor,
         engine_type: ToolCallEngineType | str = ToolCallEngineType.NATIVE,
         max_iterations: int = 1000,
+        max_images_count: int = 5,
     ) -> None:
         self.instructions = instructions
         self.model = model
@@ -45,9 +46,10 @@ class Agent:
         self.operator = operator
         self.event_stream = event_stream
         self.max_iterations = max_iterations
+        self.max_images_count = max_images_count
         self.engine: ToolCallEngine = create_tool_call_engine(engine_type)
         self.controller = ExecutionController()
-        self.message_history = MessageHistory(event_stream)
+        self.message_history = MessageHistory(event_stream, max_images_count=max_images_count)
         self.tool_processor = ToolProcessor(self.tool_manager, self.event_stream)
 
     async def run(self, user_message: str) -> str:
@@ -76,7 +78,26 @@ class Agent:
                         EventType.FINAL_ANSWER, {"content": final_answer}
                     )
                     break
-                await self.operator.execute(action)
+                # 动作执行前后发状态事件（长耗时动作如生成图片，前端状态条据此
+                # 显示进度，消除静默期）。用 THINKING 而非 TOOL_CALL/TOOL_RESULT：
+                # 后者会被 MessageHistory 重建为 tool 消息，而 ReAct 文本协议的
+                # 助手消息没有配套 tool_calls 字段，OpenAI 兼容接口会 400。
+                self.event_stream.create_event(
+                    EventType.ASSISTANT_THINKING_MESSAGE,
+                    {"phase": "action_start", "name": action.type, "arguments": action.inputs},
+                )
+                try:
+                    await self.operator.execute(action)
+                except Exception as exc:
+                    self.event_stream.create_event(
+                        EventType.ASSISTANT_THINKING_MESSAGE,
+                        {"phase": "action_end", "name": action.type, "error": str(exc)},
+                    )
+                    raise
+                self.event_stream.create_event(
+                    EventType.ASSISTANT_THINKING_MESSAGE,
+                    {"phase": "action_end", "name": action.type},
+                )
             if not self.controller.is_aborted:
                 self.controller.finish()
         except Exception as exc:
