@@ -173,6 +173,7 @@ class Agent:
             "usage": result.usage,
             "message_id": message_id,
             "ttft_ms": result.ttft_ms,
+            "first_content_ms": result.first_content_ms,
             "ttlt_ms": result.ttlt_ms,
             "chunk_count": result.chunk_count,
             # streamed=False 表示后端不是真流式，此时 ttft_ms 是"整段响应耗时"，

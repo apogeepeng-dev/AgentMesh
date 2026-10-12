@@ -160,6 +160,47 @@ async def test_ttft_is_first_chunk_and_ttlt_is_total() -> None:
     assert result.streamed is True
 
 
+async def test_first_content_ms_skips_empty_opening_chunk() -> None:
+    """首字延迟的口径差：DeepSeek 会先发 content 为空、只带 role 的 chunk。
+
+    实测该 chunk 约 145ms 到达、真正的第一个 token 约 784ms——只报 ttft_ms
+    会把"用户看到第一个字的时间"虚低约 4.4 倍。所以两个口径都留。
+    """
+    stream = EventStreamProcessor()
+    adapter = _adapter(stream, clock=FakeClock([100.0, 100.145, 100.784, 100.9, 101.2]))
+
+    result = await adapter.consume(
+        _aiter(
+            [
+                # 开流 chunk：content 是空串，只有 role
+                {"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]},
+                _content_chunk("你"),
+                _content_chunk("好", "stop"),
+            ]
+        ),
+        NativeToolCallEngine(),
+        "m",
+    )
+
+    assert result.ttft_ms == 145.0  # 流已打开
+    assert result.first_content_ms == 784.0  # 用户真正看到第一个字
+    assert result.ttlt_ms == 1200.0
+
+
+async def test_first_content_ms_is_none_when_nothing_has_content() -> None:
+    stream = EventStreamProcessor()
+    adapter = _adapter(stream, clock=FakeClock([0.0, 0.1]))
+
+    result = await adapter.consume(
+        _aiter([{"choices": [{"index": 0, "delta": {"role": "assistant"}}]}]),
+        NativeToolCallEngine(),
+        "m",
+    )
+
+    assert result.ttft_ms == 100.0
+    assert result.first_content_ms is None
+
+
 async def test_non_streaming_backend_is_flagged() -> None:
     """非真流式时 TTFT 实际是整段响应耗时，必须标 streamed=False 免得当指标报出去。"""
     stream = EventStreamProcessor()

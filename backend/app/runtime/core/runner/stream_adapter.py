@@ -55,8 +55,13 @@ class StreamResult:
 
     parsed: ParsedModelResponse
     usage: dict[str, Any] | None = None
-    #: 首字延迟（毫秒）。仅当 ``streamed`` 为 True 时才是真实首字延迟。
+    #: 首字延迟（毫秒）。**口径对齐 tarko：首个 chunk 到达即算**，等于"流已打开"。
+    #: 注意它不等于"用户看到第一个字"——见 ``first_content_ms``。
     ttft_ms: float | None = None
+    #: 首个**带内容**的 chunk 到达时间（毫秒）：用户真正看到第一个字的时间。
+    #: 实测 DeepSeek 会先发一个 content 为空、只带 role 的 chunk（约 145ms），
+    #: 真正的第一个 token 在约 784ms——若只报 ttft_ms 就虚低约 4.4 倍。
+    first_content_ms: float | None = None
     #: 末字延迟（毫秒），即本次模型调用总耗时。
     ttlt_ms: float | None = None
     chunk_count: int = 0
@@ -92,6 +97,7 @@ class StreamAdapter:
         state = engine.init_stream_state()
         started_at = self._clock()
         first_chunk_at: float | None = None
+        first_content_at: float | None = None
         usage: dict[str, Any] | None = None
         chunk_count = 0
         emitted = False
@@ -136,6 +142,8 @@ class StreamAdapter:
                 )
 
             if delta.content_delta:
+                if first_content_at is None:
+                    first_content_at = now
                 self.event_stream.create_event(
                     EventType.ASSISTANT_STREAMING_MESSAGE,
                     {
@@ -180,6 +188,9 @@ class StreamAdapter:
             usage=usage,
             # 一个 chunk 都没收到时不给指标，避免把 0 当"极快"报出去
             ttft_ms=_ms(first_chunk_at - started_at) if first_chunk_at else None,
+            first_content_ms=(
+                _ms(first_content_at - started_at) if first_content_at else None
+            ),
             ttlt_ms=_ms(ended_at - started_at) if chunk_count else None,
             chunk_count=chunk_count,
             streamed=self.real_stream,
