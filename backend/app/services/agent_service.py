@@ -174,27 +174,36 @@ class AgentSession:
             event = await self._inbound.get()
             if event is None:
                 return
-            self._seq += 1
-            seq = self._seq
+            streaming = is_streaming_event_type(event.type)
             payload: dict[str, Any] = {
                 "id": event.id,
                 "type": event.type.value,
                 "data": event.data,
-                "seq": seq,
                 "timestamp": event.timestamp,
             }
-            await self.queue.put(payload)
-            if not is_streaming_event_type(event.type):
-                await self.event_store.append(
+            if streaming:
+                # 流式事件只推流、不落库。它的 seq 用**当前 durable 游标**，
+                # 这样客户端的 `events?after=` 永远不会因为流式事件而前进或跳号：
+                # 只有 durable 事件才推进游标，重连时既不会漏掉 durable 事件
+                # （漏 final_answer 是会真丢结果的），也不会重复收到已落库的事件。
+                payload["seq"] = self._seq
+                payload["streaming"] = True
+            else:
+                # seq 以**落库分配的值**为准（单一编号空间）：
+                # 推流用的 seq 与回放用的 seq 必须是同一套，否则
+                # `events?after=` 会跳过事件——这个坑正是流式事件上线后暴露的。
+                stored = await self.event_store.append(
                     StoredEvent(
                         id=event.id,
                         task_id=self.task.id,
                         type=event.type.value,
                         data=event.data,
-                        seq=seq,
                         timestamp=event.timestamp,
                     )
                 )
+                self._seq = stored.seq
+                payload["seq"] = stored.seq
+            await self.queue.put(payload)
 
 
 def _sniff_mime(image: bytes) -> str:

@@ -1,0 +1,195 @@
+"""流式适配器（StreamAdapter，对应 tarko `agent/src/agent/runner/llm-processor.ts` 的事件段）。
+
+职责：把模型返回的 chunk 序列**同时**喂给两个消费者——
+
+1. ``ToolCallEngine.process_stream_chunk``：增量解析（累计正文、按 index 归拢
+   native 工具调用分片、记录 finish_reason），结束时 ``finalize_stream`` 收敛成
+   :class:`ParsedModelResponse`；
+2. 事件流：把增量广播成 ``assistant_streaming_*`` 事件，前端据此做打字机渲染。
+
+**为什么流式解析逻辑不放在 Agent 里**：`Agent` 只管循环（观察→思考→行动），
+"怎么把一堆 chunk 变成一个响应 + 一串事件"是可单独测试、可替换的职责。
+这正是 §5.2 要求的 runner 四子组件里 `StreamAdapter` 的位置。
+
+四条对齐 tarko 真实实现的设计约定（每条都有对应的单测）：
+
+1. **增量而非累计**：``content`` 只带本 chunk 的增量，由客户端累加
+   （tarko `MessageHandler` 就是 ``existing + event.content``）。
+2. **``is_complete`` 取自当前 chunk 的 ``finish_reason``**，语义是"这条消息是否
+   已结束"，而不是"这是最后一个 chunk"。因此正文增量通常 ``is_complete=False``，
+   客户端靠随后到来的 durable ``assistant_message`` 落定整条消息（两者用
+   ``message_id`` 关联）。
+3. **思考结束时补一条非流式 ``assistant_thinking_message``**（带完整思考文本与
+   耗时）——流式只做实时预览，落定用非流式事件，与 tarko 一致。该事件带
+   ``phase="reasoning"`` 以区别于本项目用同一事件类型承载的"动作执行状态"。
+4. **TTFT 记在收到第一个 chunk 时**（不要求该 chunk 有内容），TTLT 记在流结束时；
+   口径与 tarko 一致。**若后端不是真流式**（``real_stream=False``，如测试替身或
+   退化实现），TTFT 实际等于整段响应耗时，此时 ``streamed=False`` 明确标注，
+   避免把假的首字延迟当指标报出去。
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.runtime.event.bus import EventStreamProcessor
+from app.runtime.event.events import EventType
+from app.runtime.tool.engine.base import ParsedModelResponse, ToolCallEngine
+
+
+def _ms(seconds: float) -> float:
+    """秒 → 毫秒，并**在源头取整**。
+
+    浮点减法会给出 ``199.99999999999997`` 这种值，而延迟数字会进事件流、进
+    Trace、进评测报告——不该带着 15 位小数到处走。3 位小数对毫秒足够。
+    """
+    return round(seconds * 1000, 3)
+
+
+@dataclass
+class StreamResult:
+    """一次模型调用（流式或非流式）的收敛结果与性能指标。"""
+
+    parsed: ParsedModelResponse
+    usage: dict[str, Any] | None = None
+    #: 首字延迟（毫秒）。仅当 ``streamed`` 为 True 时才是真实首字延迟。
+    ttft_ms: float | None = None
+    #: 末字延迟（毫秒），即本次模型调用总耗时。
+    ttlt_ms: float | None = None
+    chunk_count: int = 0
+    #: 是否真实流式（决定 ttft_ms 的口径是否可信）
+    streamed: bool = False
+    #: 流式事件是否真的发出去过（``stream=False`` 或整段空响应时为 False）
+    emitted_stream_events: bool = False
+    metrics: dict[str, Any] = field(default_factory=dict)
+
+
+class StreamAdapter:
+    """把 chunk 流收敛成「一个响应 + 一串事件」。"""
+
+    def __init__(
+        self,
+        event_stream: EventStreamProcessor,
+        *,
+        real_stream: bool = False,
+        enable_streaming_tool_call_events: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.event_stream = event_stream
+        self.real_stream = real_stream
+        # 与 tarko `enableStreamingToolCallEvents` 同默认值（false）：
+        # 逐片广播工具调用参数有额外开销，默认关闭，调试/需要实时可视时再开。
+        self.enable_streaming_tool_call_events = enable_streaming_tool_call_events
+        self._clock = clock
+
+    async def consume(
+        self, chunks: AsyncIterator[dict[str, Any]], engine: ToolCallEngine, message_id: str
+    ) -> StreamResult:
+        """消费 chunk 流，广播流式事件，返回收敛后的响应与指标。"""
+        state = engine.init_stream_state()
+        started_at = self._clock()
+        first_chunk_at: float | None = None
+        usage: dict[str, Any] | None = None
+        chunk_count = 0
+        emitted = False
+        thinking_started_at: float | None = None
+        thinking_finalized = False
+
+        async for chunk in chunks:
+            chunk_count += 1
+            now = self._clock()
+            if first_chunk_at is None:
+                first_chunk_at = now
+            if chunk.get("usage"):
+                usage = chunk["usage"]  # 流式下 usage 只在最后一个 chunk
+
+            delta = engine.process_stream_chunk(chunk, state)
+            complete = bool(state.finish_reason)
+
+            if delta.reasoning_delta:
+                if thinking_started_at is None:
+                    thinking_started_at = now
+                self.event_stream.create_event(
+                    EventType.ASSISTANT_STREAMING_THINKING_MESSAGE,
+                    {
+                        "content": delta.reasoning_delta,
+                        "is_complete": complete,
+                        "message_id": message_id,
+                    },
+                )
+                emitted = True
+            elif thinking_started_at is not None and not thinking_finalized:
+                # 思考内容已结束：用非流式事件落定完整思考文本 + 耗时（对齐 tarko）
+                thinking_finalized = True
+                self.event_stream.create_event(
+                    EventType.ASSISTANT_THINKING_MESSAGE,
+                    {
+                        "phase": "reasoning",
+                        "content": state.reasoning_content,
+                        "is_complete": True,
+                        "message_id": message_id,
+                        "thinking_duration_ms": _ms(now - thinking_started_at),
+                    },
+                )
+
+            if delta.content_delta:
+                self.event_stream.create_event(
+                    EventType.ASSISTANT_STREAMING_MESSAGE,
+                    {
+                        "content": delta.content_delta,
+                        "is_complete": complete,
+                        "message_id": message_id,
+                    },
+                )
+                emitted = True
+
+            if self.enable_streaming_tool_call_events:
+                for arg_delta in delta.argument_deltas:
+                    self.event_stream.create_event(
+                        EventType.ASSISTANT_STREAMING_TOOL_CALL,
+                        {
+                            "tool_call_id": arg_delta.tool_call_id,
+                            "tool_name": self._tool_name_at(state, arg_delta.index),
+                            "arguments": arg_delta.arguments_delta,
+                            "is_complete": complete,
+                            "message_id": message_id,
+                        },
+                    )
+                    emitted = True
+
+        # 思考内容一路流到结束（末尾没有"无思考"的 chunk 触发落定）时补发
+        if thinking_started_at is not None and not thinking_finalized:
+            self.event_stream.create_event(
+                EventType.ASSISTANT_THINKING_MESSAGE,
+                {
+                    "phase": "reasoning",
+                    "content": state.reasoning_content,
+                    "is_complete": True,
+                    "message_id": message_id,
+                    "thinking_duration_ms": _ms(self._clock() - thinking_started_at),
+                },
+            )
+
+        ended_at = self._clock()
+        parsed = engine.finalize_stream(state)
+        return StreamResult(
+            parsed=parsed,
+            usage=usage,
+            # 一个 chunk 都没收到时不给指标，避免把 0 当"极快"报出去
+            ttft_ms=_ms(first_chunk_at - started_at) if first_chunk_at else None,
+            ttlt_ms=_ms(ended_at - started_at) if chunk_count else None,
+            chunk_count=chunk_count,
+            streamed=self.real_stream,
+            emitted_stream_events=emitted,
+        )
+
+    @staticmethod
+    def _tool_name_at(state: Any, index: int) -> str:
+        """取第 index 个 tool call 当前已知的名字（可能还没到达，返回空串）。"""
+        tool_calls = getattr(state, "tool_calls", None) or []
+        if 0 <= index < len(tool_calls):
+            return str(getattr(tool_calls[index], "name", "") or "")
+        return ""

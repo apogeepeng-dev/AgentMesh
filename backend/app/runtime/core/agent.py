@@ -1,16 +1,18 @@
 """Agent 组装与主循环（Observe → Think → Act）。
 
 把模型客户端、工具注册表、执行环境、事件流组装成一个可运行的 Agent。
-当前为非流式主循环；更细粒度的 runner 子组件（LLMProcessor / ToolProcessor /
-StreamAdapter）在 Phase 3 接入真实模型客户端与 SSE 流式输出时再拆分。
+模型调用走**流式**主路径：``StreamAdapter`` 把 chunk 流收敛成「一个响应 + 一串
+``assistant_streaming_*`` 事件」，因此前端能做打字机渲染，同时 TTFT/TTLT 有数可报。
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from app.runtime.action.parser import parse_action
 from app.runtime.core.execution_controller import ExecutionController
+from app.runtime.core.runner.stream_adapter import StreamAdapter, StreamResult
 from app.runtime.event.bus import EventStreamProcessor
 from app.runtime.event.events import EventType
 from app.runtime.memory.message_history import MessageHistory
@@ -38,6 +40,8 @@ class Agent:
         engine_type: ToolCallEngineType | str = ToolCallEngineType.NATIVE,
         max_iterations: int = 1000,
         max_images_count: int = 5,
+        stream: bool = True,
+        enable_streaming_tool_call_events: bool = False,
     ) -> None:
         self.instructions = instructions
         self.model = model
@@ -47,10 +51,17 @@ class Agent:
         self.event_stream = event_stream
         self.max_iterations = max_iterations
         self.max_images_count = max_images_count
+        self.stream = stream
         self.engine: ToolCallEngine = create_tool_call_engine(engine_type)
         self.controller = ExecutionController()
         self.message_history = MessageHistory(event_stream, max_images_count=max_images_count)
         self.tool_processor = ToolProcessor(self.tool_manager, self.event_stream)
+        self.stream_adapter = StreamAdapter(
+            event_stream,
+            # 客户端自己声明是否真流式：决定 TTFT 数字的口径是否可信
+            real_stream=getattr(client, "supports_streaming", False),
+            enable_streaming_tool_call_events=enable_streaming_tool_call_events,
+        )
 
     async def run(self, user_message: str) -> str:
         """执行一次完整循环，返回最终回答。"""
@@ -109,17 +120,30 @@ class Agent:
 
     # ---- 私有 ----
     async def _think(self) -> ParsedModelResponse:
+        """调模型：默认走流式（StreamAdapter 收敛响应 + 广播增量事件）。"""
         tools = self.tool_manager.get_tools()
         system_prompt = self.engine.prepare_prompt(self.instructions, tools)
         messages = self.message_history.to_message_history(self.engine, system_prompt)
         request = self.engine.prepare_request(messages, tools, self._base_params())
-        response = await self.client.chat(request)
-        parsed = self.engine.parse_model_response(response)
-        usage = response.get("usage")  # OpenAI 格式 {"prompt_tokens", "completion_tokens", ...}
+
+        # message_id 把流式增量与随后落定的 assistant_message 关联起来，
+        # 客户端据此判断"哪些增量属于同一条消息"（对应 tarko 的 messageId）
+        message_id = uuid.uuid4().hex
+        if self.stream:
+            result = await self.stream_adapter.consume(
+                self.client.stream_chat(request), self.engine, message_id
+            )
+        else:
+            response = await self.client.chat(request)
+            result = StreamResult(
+                parsed=self.engine.parse_model_response(response),
+                usage=response.get("usage"),
+            )
+
         self.event_stream.create_event(
-            EventType.ASSISTANT_MESSAGE, self._assistant_data(parsed, usage)
+            EventType.ASSISTANT_MESSAGE, self._assistant_data(result, message_id)
         )
-        return parsed
+        return result.parsed
 
     async def _act_on_tools(self, tool_calls: list[ToolCall]) -> None:
         await self.tool_processor.process_tool_calls(tool_calls)
@@ -136,9 +160,8 @@ class Agent:
         }
 
     @staticmethod
-    def _assistant_data(
-        parsed: ParsedModelResponse, usage: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def _assistant_data(result: StreamResult, message_id: str) -> dict[str, Any]:
+        parsed = result.parsed
         return {
             "content": parsed.content,
             "reasoning_content": parsed.reasoning_content,
@@ -147,5 +170,12 @@ class Agent:
                 for tc in parsed.tool_calls
             ],
             "finish_reason": parsed.finish_reason,
-            "usage": usage,
+            "usage": result.usage,
+            "message_id": message_id,
+            "ttft_ms": result.ttft_ms,
+            "ttlt_ms": result.ttlt_ms,
+            "chunk_count": result.chunk_count,
+            # streamed=False 表示后端不是真流式，此时 ttft_ms 是"整段响应耗时"，
+            # 不能当首字延迟报出去（口径纪律）
+            "streamed": result.streamed,
         }

@@ -51,8 +51,13 @@ class EventStore(ABC):
     """事件仓储：追加 + 按 seq 回放（SSE 断线重连的关键）。"""
 
     @abstractmethod
-    async def append(self, event: StoredEvent) -> None:
-        """追加一条事件，由本仓库分配 per-task 单调 seq。"""
+    async def append(self, event: StoredEvent) -> StoredEvent:
+        """追加一条事件，由本仓库分配 per-task 单调 seq，并**返回落库后的那条**。
+
+        必须返回带已分配 seq 的副本：SSE 推流要用这个 seq 作为断线重连游标。
+        若推流方自己编 seq，就会出现"流上的 seq"与"回放的 seq"两套编号，
+        `events?after=` 的语义随之失效（详见 ``AgentSession._drain``）。
+        """
 
     @abstractmethod
     async def get_events(self, task_id: str, after_seq: int = 0) -> list[StoredEvent]:
@@ -106,12 +111,12 @@ class InMemoryEventStore(EventStore):
         self._events: dict[str, list[StoredEvent]] = {}
         self._seqs: dict[str, int] = {}
 
-    async def append(self, event: StoredEvent) -> None:
+    async def append(self, event: StoredEvent) -> StoredEvent:
         seq = self._seqs.get(event.task_id, 0) + 1
         self._seqs[event.task_id] = seq
-        self._events.setdefault(event.task_id, []).append(
-            event.model_copy(update={"seq": seq})
-        )
+        stored = event.model_copy(update={"seq": seq})
+        self._events.setdefault(event.task_id, []).append(stored)
+        return stored
 
     async def get_events(self, task_id: str, after_seq: int = 0) -> list[StoredEvent]:
         return [e for e in self._events.get(task_id, []) if e.seq > after_seq]

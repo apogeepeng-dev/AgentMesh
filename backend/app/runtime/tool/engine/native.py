@@ -10,6 +10,7 @@ from app.runtime.tool.engine.base import (
     ParsedModelResponse,
     StreamChunk,
     StreamState,
+    ToolCallArgDelta,
     ToolCallEngine,
     ToolCallEngineType,
     tool_result_content,
@@ -52,7 +53,12 @@ class NativeToolCallEngine(ToolCallEngine):
             if tc.get("function", {}).get("name"):
                 cur.name = tc["function"]["name"]
             if tc.get("function", {}).get("arguments"):
-                state._arg_buffers[idx] += tc["function"]["arguments"]
+                fragment = tc["function"]["arguments"]
+                state._arg_buffers[idx] += fragment
+                # 参数增量单独广播：流结束前 cur.arguments 一直是空的
+                out.argument_deltas.append(
+                    ToolCallArgDelta(index=idx, tool_call_id=cur.id, arguments_delta=fragment)
+                )
             out.tool_calls_delta.append(cur.model_copy(deep=True))
         if choice.get("finish_reason"):
             state.finish_reason = choice["finish_reason"]

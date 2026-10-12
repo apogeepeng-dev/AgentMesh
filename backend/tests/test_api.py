@@ -11,6 +11,8 @@ import pytest
 from app.api.deps import get_agent_service, get_dao_factory
 from app.dao.factory import InMemoryDAOFactory
 from app.main import app
+from app.runtime.event.bus import is_streaming_event_type
+from app.runtime.event.events import EventType
 from app.runtime.model.client import ModelClient
 from app.services.agent_service import AgentService
 
@@ -85,10 +87,18 @@ async def test_run_stream_and_replay(api_client: httpx.AsyncClient) -> None:
     final = next(e for e in events if e["type"] == "final_answer")
     assert final["data"]["content"] == "端到端完成"
 
-    # 事件回放（断线重连）
+    # 事件回放（断线重连）：SSE 流 = durable + streaming，
+    # 而回放只有 durable——流式增量不落库（整段内容由 assistant_message 承载，
+    # 逐字增量回放既没必要又会拖慢重连）。因此这里按"过滤掉流式类型后逐一对齐"断言。
     resp = await api_client.get(f"/api/tasks/{task_id}/events")
     assert resp.status_code == 200
-    assert len(resp.json()) == len(events)
+    replayed = resp.json()
+    assert [e["type"] for e in replayed] == [
+        t for t in types if not is_streaming_event_type(EventType(t))
+    ]
+    assert [e["id"] for e in replayed] == [
+        e["id"] for e in events if not is_streaming_event_type(EventType(e["type"]))
+    ]
 
     # 任务状态最终 FINISHED
     resp = await api_client.get(f"/api/tasks/{task_id}")

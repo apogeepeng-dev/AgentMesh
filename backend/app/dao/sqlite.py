@@ -162,7 +162,7 @@ class SqliteEventStore(EventStore):
     def __init__(self, db: _Sqlite) -> None:
         self._db = db
 
-    async def append(self, event: StoredEvent) -> None:
+    async def append(self, event: StoredEvent) -> StoredEvent:
         # per-task 单调 seq：取当前最大 seq + 1（锁外单语句，WAL + busy_timeout 兜底并发）
         await self._db.execute(
             "INSERT INTO events (id, task_id, type, data, seq, timestamp) "
@@ -176,6 +176,14 @@ class SqliteEventStore(EventStore):
                 event.task_id,
             ),
         )
+        # 回读本行以拿到实际分配的 seq（并发下 MAX+1 才是权威值），
+        # 供 SSE 推流当断线重连游标用。
+        row = await self._db.fetchone(
+            "SELECT * FROM events WHERE task_id = ? AND id = ?", (event.task_id, event.id)
+        )
+        if row is None:  # 理论上不可达：刚插入的行读不到
+            raise RuntimeError(f"事件写入后回读失败: task={event.task_id} id={event.id}")
+        return self._row_to_event(row)
 
     async def get_events(self, task_id: str, after_seq: int = 0) -> list[StoredEvent]:
         rows = await self._db.fetchall(

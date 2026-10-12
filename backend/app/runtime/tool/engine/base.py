@@ -48,12 +48,28 @@ class StreamState(BaseModel):
     _arg_buffers: dict[int, str] = PrivateAttr(default_factory=dict)
 
 
+class ToolCallArgDelta(BaseModel):
+    """工具调用参数的一个分片（对应 tarko `StreamingToolCallUpdate` 的 arguments 部分）。
+
+    流式构建工具调用时，``arguments`` 是一个字符一个字符（严格说是一片一片）
+    到达的 JSON 字符串。``tool_calls_delta`` 里的 ToolCall 在流结束前
+    ``arguments`` 一直是空的（要等 ``finalize_stream`` 才能 JSON 解析），
+    所以参数**增量**必须单独承载，否则前端拿不到"正在写参数"的实时反馈。
+    """
+
+    index: int  # 第几个 tool call（native 协议按 index 归位）
+    tool_call_id: str = ""
+    arguments_delta: str = ""
+
+
 class StreamChunk(BaseModel):
     """一次流式增量处理后要对外广播的增量。"""
 
     content_delta: str = ""
     reasoning_delta: str = ""
     tool_calls_delta: list[ToolCall] = Field(default_factory=list)
+    #: 仅 native 策略会填充（prompt / structured 策略不做逐片参数解析，见各引擎说明）
+    argument_deltas: list[ToolCallArgDelta] = Field(default_factory=list)
 
 
 def tool_schema(tool: Tool) -> dict[str, Any]:
