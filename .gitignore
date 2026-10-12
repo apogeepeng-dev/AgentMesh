@@ -29,3 +29,16 @@ Thumbs.db
 *.log
 logs/
 artifacts/
+
+# 本地 SQLite 数据（AGENTMESH_DAO=sqlite 时产生）
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# pytest 临时目录（沙箱/异常时可能残留）
+.pytest_tmp*/
+
+# 测试产物残留（沙箱禁止删目录时可能留下空目录）
+.test_artifacts_*/
+.sqlite_test_tmp/

@@ -1,0 +1,222 @@
+"""SQLite 持久化 DAO（Task/Session/EventStore 的真实落盘实现）。
+
+设计：
+- 用标准库 ``sqlite3`` 封装 async 接口（``asyncio.to_thread``），零新增依赖；
+- 每个操作独立短连接 + WAL + busy_timeout，避免跨线程连接状态问题；
+- 表结构与 ``dao/entities.py`` 一一对应；切换内存/持久化 = 换 DAOFactory。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from app.dao.entities import Session, StoredEvent, Task, TaskStatus
+from app.dao.factory import DAOFactory
+from app.dao.repositories import EventStore, SessionRepository, TaskRepository
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id         TEXT PRIMARY KEY,
+    goal       TEXT NOT NULL,
+    session_id TEXT,
+    model_id   TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id         TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id        TEXT NOT NULL,
+    task_id   TEXT NOT NULL,
+    type      TEXT NOT NULL,
+    data      TEXT NOT NULL,
+    seq       INTEGER NOT NULL,
+    timestamp REAL NOT NULL,
+    PRIMARY KEY (task_id, seq)
+);
+"""
+
+
+class _Sqlite:
+    """轻量 async 封装：每个操作一个短连接。"""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = str(db_path)
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def init_sync(self) -> None:
+        """建表（同步；仅在工厂初始化时调用一次）。"""
+        conn = self._connect()
+        try:
+            conn.executescript(_SCHEMA)
+            conn.commit()
+        finally:
+            conn.close()
+
+    async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        def _run() -> None:
+            conn = self._connect()
+            try:
+                conn.execute(sql, params)
+                conn.commit()
+            finally:
+                conn.close()
+
+        await asyncio.to_thread(_run)
+
+    async def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        def _run() -> dict[str, Any] | None:
+            conn = self._connect()
+            try:
+                row = conn.execute(sql, params).fetchone()
+                return dict(row) if row is not None else None
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_run)
+
+    async def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        def _run() -> list[dict[str, Any]]:
+            conn = self._connect()
+            try:
+                return [dict(r) for r in conn.execute(sql, params).fetchall()]
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_run)
+
+
+class SqliteTaskRepository(TaskRepository):
+    def __init__(self, db: _Sqlite) -> None:
+        self._db = db
+
+    async def create(self, task: Task) -> Task:
+        await self._db.execute(
+            "INSERT INTO tasks (id, goal, session_id, model_id, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                task.id,
+                task.goal,
+                task.session_id,
+                task.model_id,
+                task.status.value,
+                task.created_at,
+            ),
+        )
+        return task
+
+    async def get(self, task_id: str) -> Task | None:
+        row = await self._db.fetchone("SELECT * FROM tasks WHERE id = ?", (task_id,))
+        return Task(**row) if row else None
+
+    async def list(self, session_id: str | None = None) -> list[Task]:
+        if session_id is None:
+            rows = await self._db.fetchall("SELECT * FROM tasks ORDER BY created_at")
+        else:
+            rows = await self._db.fetchall(
+                "SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at", (session_id,)
+            )
+        return [Task(**r) for r in rows]
+
+    async def update_status(self, task_id: str, status: TaskStatus) -> None:
+        await self._db.execute(
+            "UPDATE tasks SET status = ? WHERE id = ?", (status.value, task_id)
+        )
+
+
+class SqliteSessionRepository(SessionRepository):
+    def __init__(self, db: _Sqlite) -> None:
+        self._db = db
+
+    async def create(self, session: Session) -> Session:
+        await self._db.execute(
+            "INSERT INTO sessions (id, title, created_at) VALUES (?, ?, ?)",
+            (session.id, session.title, session.created_at),
+        )
+        return session
+
+    async def get(self, session_id: str) -> Session | None:
+        row = await self._db.fetchone("SELECT * FROM sessions WHERE id = ?", (session_id,))
+        return Session(**row) if row else None
+
+    async def list(self) -> list[Session]:
+        rows = await self._db.fetchall("SELECT * FROM sessions ORDER BY created_at")
+        return [Session(**r) for r in rows]
+
+
+class SqliteEventStore(EventStore):
+    def __init__(self, db: _Sqlite) -> None:
+        self._db = db
+
+    async def append(self, event: StoredEvent) -> None:
+        # per-task 单调 seq：取当前最大 seq + 1（锁外单语句，WAL + busy_timeout 兜底并发）
+        await self._db.execute(
+            "INSERT INTO events (id, task_id, type, data, seq, timestamp) "
+            "SELECT ?, ?, ?, ?, COALESCE(MAX(seq), 0) + 1, ? FROM events WHERE task_id = ?",
+            (
+                event.id,
+                event.task_id,
+                event.type,
+                json.dumps(event.data, ensure_ascii=False),
+                event.timestamp,
+                event.task_id,
+            ),
+        )
+
+    async def get_events(self, task_id: str, after_seq: int = 0) -> list[StoredEvent]:
+        rows = await self._db.fetchall(
+            "SELECT * FROM events WHERE task_id = ? AND seq > ? ORDER BY seq",
+            (task_id, after_seq),
+        )
+        return [self._row_to_event(r) for r in rows]
+
+    async def latest_seq(self, task_id: str) -> int:
+        row = await self._db.fetchone(
+            "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE task_id = ?", (task_id,)
+        )
+        return int(row["seq"]) if row else 0
+
+    @staticmethod
+    def _row_to_event(row: dict[str, Any]) -> StoredEvent:
+        return StoredEvent(
+            id=row["id"],
+            task_id=row["task_id"],
+            type=row["type"],
+            data=json.loads(row["data"]) if row["data"] else {},
+            seq=row["seq"],
+            timestamp=row["timestamp"],
+        )
+
+
+class SqliteDAOFactory(DAOFactory):
+    """SQLite 持久化工厂（内存工厂的同接口替代）。"""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self._db = _Sqlite(db_path)
+        self._db.init_sync()  # 建表（启动期同步一次，量级毫秒）
+        self._tasks = SqliteTaskRepository(self._db)
+        self._sessions = SqliteSessionRepository(self._db)
+        self._events = SqliteEventStore(self._db)
+
+    def task_repository(self) -> TaskRepository:
+        return self._tasks
+
+    def session_repository(self) -> SessionRepository:
+        return self._sessions
+
+    def event_store(self) -> EventStore:
+        return self._events
