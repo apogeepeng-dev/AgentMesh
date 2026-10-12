@@ -34,7 +34,21 @@
 - R2 真实图像后端：`HTTPImageProvider`（pollinations / OpenAI 兼容）+ 像素级启发式 Critic（无 VLM 也可用）
 - R3 SQLite 持久化：`dao/sqlite.py` 落盘实现 + `AGENTMESH_DAO=sqlite` 环境变量切换（内存为默认，行为不变）
 
+**✅ 迭代轮 S1 完成：Agent Runtime token 级流式**（细节见 `ITERATIONS.md` 2026-10-12）：
+- 后端：`ModelClient.stream_chat` 契约（默认退化为「一次 chat + 适配成单个 chunk」，
+  因此**一条代码路径**同时服务流式与非流式后端）+ `OpenAICompatibleClient` 真实 SSE +
+  `StreamAdapter`（`runtime/core/runner/`，runner 四子组件之三）+ 两个延迟口径
+  （`ttft_ms` 首个 chunk / `first_content_ms` 首个带内容）
+- **顺带修掉一个被流式激活的真实缺陷**：推流 seq 与回放 seq 曾是两套编号，
+  重连会跳过 `final_answer`；已统一为落库分配的那一套，并加回归测试
+- 前端：`lib/chatStream.ts` 纯函数归约（打字机 + ReAct 协议剥离）+ 断线重连补放
+- 实测数字：用户看到第一个字 **624–801ms**（非流式 1289–1492ms，提前 0.6–0.8s）；
+  后端测试 `372 → 403`，前端 vitest `5 → 33`
+
 **后续可选增强**（非必须，作为迭代方向）：
+- 流式收尾：`assistant_streaming_tool_call` 默认关（同 tarko）；`first_content_ms` 未进 Trace 聚合
+- 主题 2 上下文窗口与 Token 预算管理 / 主题 3 生产级 HITL / 主题 4 多智能体编排接入产品主链路
+- 主题 1 剩余：`knowledge_search` 接进 `AgentService` 主链路（目前只在 demo 里）+ 知识库 API
 - 图像后端换自建 ComfyUI/diffusers（本地推理，无第三方依赖）
 - DAO 再接 PostgreSQL/Redis/Qdrant（compose 已占位；SQLite 已先行落地）
 - Playwright 浏览器 Operator（Demo 2 网页自动化）

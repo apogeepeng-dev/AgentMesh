@@ -19,13 +19,16 @@
 | 5 | 评测体系（横向支撑） | 🟡 合成+真实双语料套件已完成；端到端 Agent 套件待做 | 真实语料 Recall@5 0.385（随机基线 0.063） | 通用（L3 证据来源） |
 | — | 真实语料接入（PDF 解析/清洗/自动标注） | 🟡 链路已通；标注缺陷过滤待补 | 6 篇→纳入 4 篇/80 块；泄漏拦 6/32 | 第 5 条 |
 | — | 文档结构解析与语义切块 | 🟡 三信号识别 + 结构化 chunk 已完成；表格、层级校验待做 | 4 篇真实文档跨节违规 0；NIO 544 chunks | 第 5 条 |
-| 6 | 流式体验与可观测性升级 | 未开始 | — | 第 3 条 |
+| 6 | 流式体验与可观测性升级 | 🟡 token 级流式已跑通（后端 + 前端）；流式工具调用参数事件默认关；TTFT/TTLT 已真实测量 | 首个带内容 624–801ms（比非流式提前 0.6–0.8s）；TTFT 口径差 4.1–5.1× | 第 3 条 |
 | 7 | 供应链垂直场景（集大成） | 未开始 | — | 第 6/8 条 |
 
 ## 面试素材索引
 
 | 主题 | 一句话卖点 | 关键数字 | 日期 |
 |---|---|---|---|
+| 流式重连编号 | 推流与回放两套 seq，重连会**跳过 final_answer**；统一为落库分配的那一套 | 对每条 durable 事件重连都能对上 | 2026-10-12 |
+| TTFT 口径 | 只记"首个 chunk"会把用户等待**虚低 4.1–5.1 倍**，改为两个口径都报 | 138–186ms vs 624–801ms | 2026-10-12 |
+| 流式协议剥离 | ReAct 下助手正文就是动作 JSON，必须保证半截 JSON **一个字都不泄漏** | 对每个前缀断言过 | 2026-10-12 |
 | 纯文本模型多模态兼容 | 发现纯文本模型收到 `image_url` 会 400，用 `max_images_count=0` 隔离截图 | 未测 | （回溯补录） |
 | ReAct 文本协议的历史消息陷阱 | ReAct 助手消息缺 `tool_calls` 字段会导致 OpenAI 兼容接口 400，改用 THINKING 事件承载动作状态 | 未测 | （回溯补录） |
 | 图像意图兜底 | 纯文本模型对 JSON 动作协议遵循率不稳定，加兜底强制生成保证"必然出图" | 未测 | （回溯补录） |
@@ -161,6 +164,149 @@
 ---
 
 ## （新记录从这里开始，最新日期在最上）
+
+## 2026-10-12
+
+### [主题 6 · 流式] token 级流式：一条代码路径 + 一个被流式激活的重连缺陷
+
+- **变更类型**：功能新增（Runtime + 前端流式）+ 缺陷修复（SSE 重连编号）
+- **背景与问题**：流式一直停在"接口就绪未接主链路"——`ToolCallEngine` 的三个流式方法
+  （`init_stream_state` / `process_stream_chunk` / `finalize_stream`）实现了、也测过了，
+  但 `Agent` 主循环走的是非流式 `chat()`，4 类 streaming 事件**全仓库无人发出**
+  （只出现在枚举和测试里）。后果：前端只能拿到整段消息，plan §14.1 要求的
+  TTFT/TTLT 也没有任何数字。
+- **候选方案与取舍**：
+  - **① 流式与非流式要不要两条代码路径**：`if streaming:` 分支 vs
+    **让 `stream_chat` 默认退化为「一次 `chat()` + 适配成单个 chunk」** → 选后者。
+    理由：不支持流式的后端与**全部既有测试替身**都走同一条流式解析链路，
+    Agent 里不需要分支，而且单测天然覆盖流式解析（mock 也走 `stream_chat`）。
+    代价：非流式后端也会发出流式事件，因此必须显式标 `streamed=False`。
+  - **② 流式解析逻辑放哪**：塞进 `Agent._think` vs **独立 `StreamAdapter`** → 选后者。
+    它是 §5.2 要求的 runner 四子组件之一，且能用假时钟把延迟指标逐位断言。
+  - **③ TTFT 怎么定义**：只报"首个 chunk"（对齐 tarko）vs **两个口径都报** →
+    选后者，理由见踩坑 2（实测差 4.1–5.1 倍）。
+- **实现要点**：
+  1. `ModelClient.stream_chat` 契约 + 默认退化实现；`supports_streaming` 声明是否
+     真流式，写进 `assistant_message.streamed` 供报告层判断口径可信度。
+  2. `OpenAICompatibleClient.stream_chat`：真实 SSE 解析（`data:` 行、`[DONE]` 终止、
+     心跳/坏行跳过）；`stream_options.include_usage` 默认开启——流式下 usage 只在
+     最后一个 chunk，不开则 Trace/成本统计归零。
+  3. `StreamAdapter.consume`：增量广播 + 收敛响应 + 指标。四条约定对齐 tarko 真实实现：
+     增量而非累计（由客户端累加）、`is_complete` 取自当前 chunk 的 `finish_reason`、
+     思考结束时补一条**非流式** `assistant_thinking_message`（含完整文本与耗时）、
+     TTFT 记在收到第一个 chunk（不要求有内容）。
+  4. `StreamChunk.argument_deltas`：流结束前 `ToolCall.arguments` 一直是空的，
+     参数**增量**必须单独承载，前端才能显示"正在写参数"。native 引擎填充它；
+     prompt/structured 引擎不做逐片解析故不填充（已在注释写明边界）。
+  5. **两个延迟口径**：`ttft_ms`（首个 chunk，"流已打开"）+ `first_content_ms`
+     （首个**带内容**的 chunk，"用户看到第一个字"）。
+  6. 延迟在源头取整——浮点减法会产出 `199.99999999999997`，而它会一路进事件流、
+     进 Trace、进评测报告。
+  7. 前端：`lib/chatStream.ts` 把"事件 → 聊天消息"做成**纯函数归约**（与 React 无关，
+     因此可直接单测）；`extractStreamingUserText` 保证半截动作 JSON 不泄漏到界面。
+- **改动清单**：
+
+  | 文件 | 位置 | 改了什么 | 为什么 |
+  |---|---|---|---|
+  | `backend/app/runtime/model/client.py` | `stream_chat` / `non_streaming_to_chunk` | 新增流式契约 + 非流式响应适配成单个 chunk | 一条代码路径同时服务流式与非流式后端 |
+  | `backend/app/runtime/model/openai.py` | `stream_chat` | 真实 SSE 解析 + usage 开关 + 错误体透传 | 流式主路径，且失败要能看到上游原因 |
+  | `backend/app/runtime/core/runner/stream_adapter.py` | 新增 | chunk → 事件 + 指标 | §5.2 的 runner 子组件，可独立测试 |
+  | `backend/app/runtime/tool/engine/base.py` | `ToolCallArgDelta` / `StreamChunk` | 新增参数增量字段 | 流结束前拿不到 `arguments` |
+  | `backend/app/runtime/tool/engine/native.py` | `process_stream_chunk` | 填充参数增量 | 前端要显示"正在写参数" |
+  | `backend/app/runtime/core/agent.py` | `_think` / `_assistant_data` | 走流式主路径；事件加 message_id/ttft/ttlt/first_content/streamed | 把已实现却不可达的流式接上 |
+  | `backend/app/dao/repositories.py`、`backend/app/dao/sqlite.py` | `EventStore.append` | 返回落库后的那条（带权威 seq） | 见踩坑 1 |
+  | `backend/app/services/agent_service.py` | `AgentSession._drain` | 只对 durable 事件推进游标 | 见踩坑 1 |
+  | `frontend/src/lib/chatStream.ts` | 新增 | 事件 → 消息纯函数归约 | 流式 UI 逻辑可单测 |
+  | `frontend/src/lib/sse.ts` | `extractStreamingUserText` | 流式版协议剥离 | 半截 JSON 不泄漏 |
+  | `frontend/src/App.tsx`、`api.ts` | 主流程 | 用归约器 + 断线重连补放 | 打字机 + 重连 |
+  | `backend/scripts/demo_stream.py` | 新增 | 真实流式验证脚本 | 产出可核对的数字 |
+
+- **验证与数据**（真实 DeepSeek `deepseek-chat`，同一提问，4 次独立运行）：
+
+  | 运行 | chunk 数 | TTFT（首个 chunk） | 首个带内容 | TTLT（流式整段） | 非流式整段 |
+  |---|---|---|---|---|---|
+  | 1 | 87 | 186 ms | 624 ms | 1363 ms | 1289 ms |
+  | 2 | 93 | 138 ms | 697 ms | 1583 ms | 1492 ms |
+  | 3 | 100 | 160 ms | 801 ms | 1659 ms | 1442 ms |
+  | 4 | 93 | 165 ms | 677 ms | 1408 ms | 1485 ms |
+
+  - **用户看到第一个字**：流式 **624–801 ms** vs 非流式 **1289–1492 ms**
+    → 提前约 **0.6–0.8 秒**，仅为非流式的 **46–56%**
+  - **TTFT 口径差**：首个 chunk 138–186 ms，首个带内容 624–801 ms，
+    相差 **438–641 ms**——只报前者会把用户等待**虚低 4.1–5.1 倍**
+  - **全部到齐**：流式 1363–1659 ms vs 非流式 1289–1492 ms → 流式**略慢**，
+    这是 SSE 往返开销换首字延迟的取舍，如实记录
+  - **一致性**：4 次运行"流式增量拼接 == 落定正文"均为 **True**
+    （不等就说明前端会打完字又被替换成另一段话）
+  - **口径说明**：流式与非流式是两次独立采样，输出长度不同（85 vs 96 tokens），
+    因此这不是严格的控制变量对照；但 2× 的效果量级远超 ±10% 的采样噪声
+  - 测试：后端 `372 → 403 passed`；前端 vitest `5 → 33 passed`；
+    `ruff check app scripts tests` 全过；`tsc` + `vite build` 通过
+- **踩坑与改进**：
+  1. **重连会跳过 `final_answer`（最严重，且是流式才激活的）**：`AgentSession` 原来
+     自己按**所有事件**编 seq（流式事件也占号），而 `EventStore` 按**只落库的事件**
+     编 seq——两套编号。客户端拿"流式编号"里的 last_seq 去请求 `events?after=`，
+     服务端按"落库编号"过滤，于是**跳过** durable 事件；在 `environment_input`
+     之后断开时，跳过的正好是 `final_answer`，用户永远看不到结果。
+     修法：`EventStore.append` 返回落库后的那条（带权威 seq），推流端只对 durable
+     事件推进游标、流式事件复用当前游标，全链路收敛到**一套编号**。
+     回归测试对**每一条** durable 事件都用它自己的 seq 重连，断言恰好拿到其后的那些。
+     **这个缺陷在只有 durable 事件时是休眠的**（两个计数器同步前进），是流式把它激活的。
+  2. **TTFT 口径虚低 4.1–5.1 倍**：按 tarko 口径只记"首个 chunk"时，我看到
+     TTFT 186 ms 但订阅者记录首个**内容**事件在 1052 ms，差了 840 ms。没有猜，
+     写了一次性探针脚本打印真实 chunk 形状，看到 DeepSeek 的第 1 个 chunk 是
+     `delta={'content': '', 'role': 'assistant'}`（**content 是空串**），
+     真正的第一个 token 在第 2 个 chunk。于是新增 `first_content_ms`，
+     并保留 `ttft_ms`（语义明确为"流已打开"）。
+  3. **`raise_for_status()` 不带响应体**：我本意是"出错时把上游 error JSON 带进异常"，
+     结果 `httpx` 的 `HTTPStatusError` 消息只有状态码 + "For more information check"
+     链接——是我自己的测试断言把它抓出来的。改为读完 body 后显式构造异常消息。
+  4. **两个既有测试红了，而它们红得有道理**：`test_agent_service` / `test_api`
+     原来断言"SSE 事件数 == 回放事件数"，这在只有 durable 事件时成立；
+     流式事件只推流不落库后就不成立了。**改的是测试的假设，不是产品行为**——
+     并把断言改成"过滤掉流式类型后逐一对齐"，同时补上重连回归用例。
+  5. **`is_complete` 的语义坑**：它取自当前 chunk 的 `finish_reason`，不是"这是最后
+     一个 chunk"。因此正文增量通常都是 `is_complete=false`，客户端要靠随后到来的
+     durable `assistant_message` 落定整条消息（两者用 `message_id` 关联）。
+  6. 我自己写的流式断言里放了一个"还没闭合的转义序列"用例，暴露出 `\u` 未收全时
+     会显示乱码，已在 `unescapeJsonFragment` 里改为等后续分片。
+- **⭐ 面试可用点**：
+  - "我把流式接上后，原本 372 个测试红了 2 个，断言是'SSE 事件数 == 回放事件数'。
+    一查发现是**真的数据丢失**：我的推流端按所有事件编号、落库端按只落库的事件编号，
+    两套 seq。客户端拿推流的 last_seq 去重连，服务端按落库编号过滤，
+    在特定位置**正好跳过 `final_answer`**——用户重连后永远看不到结果。
+    这个 bug 在只有 durable 事件时是休眠的，是流式把它激活的。
+    我改成 `append` 返回落库后的那条、推流端只对 durable 事件推进游标，
+    并加了回归测试：**对每一条 durable 事件都用它自己的 seq 重连，断言恰好拿到其后的那些**。"
+  - "我一开始按 tarko 的口径只记'首个 chunk'当首字延迟，**结果它报 186ms、
+    而用户实际等了 624–801ms**。我没有直接改口径，而是写了个探针脚本把真实
+    chunk 打出来：DeepSeek 的第一个 chunk 是 `content: ''` 只带 role 的空包，
+    真正的 token 在后面。所以我**两个口径都留着**——`ttft_ms` 语义是'流已打开'、
+    `first_content_ms` 是'用户看到第一个字'——并在文档里写清差 4.1–5.1 倍。
+    **报延迟必须说清包含什么，否则就是在用数字误导人。**"
+  - "流式实测：用户看到第一个字从 1.3–1.5 秒提前到 0.62–0.80 秒（约 2 倍），
+    但**整段到齐反而略慢**（SSE 往返开销）。这是个真实取舍，我把它一起写进文档，
+    而不是只报好消息。"
+  - "ReAct 文本协议下助手消息的正文就是动作 JSON，流式一开就会看着
+    `{"action_type":"generate_i` 一个字一个字打出来。我的处理是**宁可暂时不显示
+    也不泄漏协议**：完整 JSON 就取 answer，半截 JSON 就只显示已到达的 answer 片段，
+    拿不到就空着。测试里我把动作 JSON 的**每一个前缀**都跑了一遍断言不泄漏。"
+- **待办 / 残留风险**：
+  1. 流式工具调用参数事件（`assistant_streaming_tool_call`）默认关闭（同 tarko），
+     只在 native 引擎下有增量数据；prompt/structured 引擎不填充 `argument_deltas`。
+  2. `is_complete` 永远取自 `finish_reason`，因此 UI 靠 durable `assistant_message`
+     落定；若将来要"纯流式客户端"，需要额外发一条终止事件。
+  3. `first_content_ms` 目前只进事件与报告，`Trace`/`/api/usage` 尚未聚合它。
+  4. TTLT/首个 chunk 的指标在非流式后端下是"整段耗时"，靠 `streamed=False` 区分，
+     报告层必须读这个标记，否则会误读。
+  5. 前端断线重连只在异常路径触发，未做"心跳超时"判定；也没有对 `events?after=`
+     做幂等去重（靠 id 相同自然覆盖，未显式验证）。
+
+- **相关文件**：`backend/app/runtime/model/{client,openai}.py`、
+  `backend/app/runtime/core/runner/stream_adapter.py`、`backend/app/runtime/core/agent.py`、
+  `backend/app/runtime/tool/engine/{base,native}.py`、`backend/app/dao/{repositories,sqlite}.py`、
+  `backend/app/services/agent_service.py`、`backend/scripts/demo_stream.py`、
+  `frontend/src/lib/{chatStream,sse}.ts`、`frontend/src/App.tsx`
 
 ## 2026-10-08
 

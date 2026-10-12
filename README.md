@@ -27,12 +27,13 @@ flowchart TD
 
 ## 核心亮点
 
-- **自研 Agent Runtime**：依赖倒置 + 组合根 + 状态机 + 事件流单一事实源，参考 UI-TARS `tarko` 框架设计，可用 mock 全量单测（372 个后端测试 + 前端 5 个）。
+- **自研 Agent Runtime**：依赖倒置 + 组合根 + 状态机 + 事件流单一事实源，参考 UI-TARS `tarko` 框架设计，可用 mock 全量单测（403 个后端测试 + 前端 33 个）。
+- **token 级流式**：`stream_chat` 契约（非流式后端自动退化为单 chunk，**一条代码路径**）+ `StreamAdapter` 增量事件 + TTFT/TTLT 双口径。真实 DeepSeek 实测：用户看到第一个字 **624–801ms**（非流式 1289–1492ms）。
 - **LangGraph 多智能体编排**：Supervisor 路由 + Critic-refine 自动迭代收敛（有上限防死循环）。
 - **MCP 统一工具接入**：多 transport（stdio 已实现，SSE/HTTP 后置）、权限白名单、高危审批、调用追踪。
-- **多模态**：VLM 图像理解/生成 + Critic 视觉自检闭环。
-- **Memory / RAG**：文档 → 分块 → 嵌入 → 向量检索 → Agent 引用。
-- **Observability**：全链路 Trace + Token/Cost/Latency + SSE 实时回放 + 断线重连。
+- **多模态**：VLM 图像理解/生成 + Critic 视觉自检闭环（含无 VLM 时的像素级启发式评审）。
+- **RAG 检索链路**：文档解析 → 结构感知切块 → bge-m3 嵌入 → BM25+稠密 RRF 混合检索 → cross-encoder 重排，带 234 条真实标注的消融评测（R@5 0.838 → **0.949**）。**注：接进 Agent 主链路属待办**（`knowledge_search` 目前仅在 demo 中验证）。
+- **Observability**：全链路 Trace + Token/Cost/Latency + SSE 实时回放 + 断线重连（推流与回放共用同一套 seq）。
 - **HITL / 安全**：高危操作审批、JWT/RBAC、限流。
 - **工程化**：Docker Compose 一键部署 + 评估 Benchmark。
 
@@ -60,7 +61,7 @@ Python 3.12 / FastAPI / LangGraph / MCP / Pydantic / httpx / PyJWT / bcrypt · P
 conda env create -f backend/environment.yml
 conda activate agentmesh
 cd backend
-pytest -q                                   # 372 passed
+pytest -q                                   # 403 passed
 python -m uvicorn app.main:app --reload     # 后端 http://127.0.0.1:8000
 ```
 
@@ -68,6 +69,7 @@ python -m uvicorn app.main:app --reload     # 后端 http://127.0.0.1:8000
 
 ```bash
 cd frontend && npm install && npm run dev   # http://localhost:5173
+npm test                                    # vitest：33 passed
 ```
 
 ### 方式二：Docker 一键起
@@ -144,6 +146,39 @@ cd backend && python -m uvicorn app.main:app --reload
 
 已验证：任务在服务器重启后依然存在（跨进程落盘）。不设该变量时仍为内存实现，行为不变。
 
+### 4. token 级流式输出（含双延迟口径）
+
+`ModelClient.stream_chat` 有默认实现：退化为「一次 `chat()` + 适配成单个 chunk」，
+因此**不支持流式的后端与全部测试替身都走同一条流式解析链路**，Agent 里没有分支。
+是否真流式由 `supports_streaming` 声明，并写进 `assistant_message.streamed`。
+
+两个延迟口径（都进事件流）：
+
+| 字段 | 含义 |
+|---|---|
+| `ttft_ms` | 首个 chunk 到达（口径同 tarko，语义是「流已打开」） |
+| `first_content_ms` | 首个**带内容**的 chunk 到达——**用户真正看到第一个字的时间** |
+| `ttlt_ms` | 整段结束（末字延迟） |
+
+```bash
+cd backend && .venv/Scripts/python -m scripts.demo_stream
+```
+
+真实 DeepSeek（`deepseek-chat`，同一提问，4 次运行）：
+
+| 运行 | TTFT（首个 chunk） | 首个带内容 | 流式整段 | 非流式整段 |
+|---|---|---|---|---|
+| 1 | 186 ms | 624 ms | 1363 ms | 1289 ms |
+| 2 | 138 ms | 697 ms | 1583 ms | 1492 ms |
+| 3 | 160 ms | 801 ms | 1659 ms | 1442 ms |
+| 4 | 165 ms | 677 ms | 1408 ms | 1485 ms |
+
+- 用户看到第一个字：流式 **624–801 ms** vs 非流式 **1289–1492 ms**（提前约 0.6–0.8 秒，约为非流式的 46–56%）
+- ⚠️ **口径提醒**：只报 `ttft_ms` 会把用户等待**虚低 4.1–5.1 倍**——实测 DeepSeek 的第 1 个 chunk
+  是 `delta={'content': '', 'role': 'assistant'}`（content 为空串），真正的第一个 token 在第 2 个 chunk。
+- 整段到齐：流式 1363–1659 ms vs 非流式 1289–1492 ms，**流式略慢**（SSE 往返开销），这是取舍。
+- 一致性：4 次运行「流式增量拼接 == 落定正文」均为 True（否则前端会打完字又被替换）。
+
 ## 三大 Demo
 
 | Demo | 说明 | 脚本 |
@@ -153,6 +188,7 @@ cd backend && python -m uvicorn app.main:app --reload
 | 3. 知识库问答 + HITL | RAG 检索 + 高危审批 | `python -m scripts.demo_rag_qa` / `python -m scripts.demo_hitl` |
 | 4. **真实模型链路** | 真实 DeepSeek + RAG 工具调用全链路（需 API key） | `python -m scripts.demo_real_chain` |
 | 5. **真实图像生成** | pollinations/OpenAI 兼容后端 + 像素级 Critic 自检闭环 | `python -m scripts.demo_real_image` |
+| 6. **真实流式输出** | 真实 DeepSeek SSE + 双延迟口径 + 非流式对照 | `python -m scripts.demo_stream` |
 
 Demo 1/3 用 mock 模型即可跑通（`cd backend && .venv/Scripts/python -m scripts.demo_image_gen`）；Demo 4 需要 `DEEPSEEK_API_KEY`，Demo 5 默认用免 key 的 pollinations。
 
