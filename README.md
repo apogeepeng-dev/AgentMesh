@@ -27,7 +27,7 @@ flowchart TD
 
 ## 核心亮点
 
-- **自研 Agent Runtime**：依赖倒置 + 组合根 + 状态机 + 事件流单一事实源，参考 UI-TARS `tarko` 框架设计，可用 mock 全量单测（131 个后端测试 + 前端 5 个）。
+- **自研 Agent Runtime**：依赖倒置 + 组合根 + 状态机 + 事件流单一事实源，参考 UI-TARS `tarko` 框架设计，可用 mock 全量单测（372 个后端测试 + 前端 5 个）。
 - **LangGraph 多智能体编排**：Supervisor 路由 + Critic-refine 自动迭代收敛（有上限防死循环）。
 - **MCP 统一工具接入**：多 transport（stdio 已实现，SSE/HTTP 后置）、权限白名单、高危审批、调用追踪。
 - **多模态**：VLM 图像理解/生成 + Critic 视觉自检闭环。
@@ -60,7 +60,7 @@ Python 3.12 / FastAPI / LangGraph / MCP / Pydantic / httpx / PyJWT / bcrypt · P
 conda env create -f backend/environment.yml
 conda activate agentmesh
 cd backend
-pytest -q                                   # 131 passed
+pytest -q                                   # 372 passed
 python -m uvicorn app.main:app --reload     # 后端 http://127.0.0.1:8000
 ```
 
@@ -78,15 +78,83 @@ docker compose up --build                   # http://localhost
 
 > 生产环境务必用环境变量覆盖 `AGENTMESH_SECRET_KEY`，并在 `backend/.env` 填入模型 API key。
 
+## 真实能力接入（增强版，已实测跑通）
+
+### 1. 真实模型链路（DeepSeek）
+
+`backend/.env` 配置 `DEEPSEEK_API_KEY` 后即可跑通真实链路：
+
+```bash
+cd backend && .venv/Scripts/python -m scripts.demo_real_chain
+# 真实 DeepSeek 收到 knowledge_search 工具调用 → 执行检索 → 基于结果作答（已验证）
+```
+
+### 2. 真实图像生成 + 像素级 Critic
+
+`HTTPImageProvider` 是 `ImageProvider` 的真实网络实现，两种后端模式（环境变量切换）：
+
+| 环境变量 | 取值 | 说明 |
+|---|---|---|
+| `AGENTMESH_IMAGE_BACKEND` | `pollinations`（默认）\| `openai_compatible` | pollinations 免 key；openai_compatible 需下面三项 |
+| `AGENTMESH_IMAGE_BASE_URL` | e.g. `https://dashscope.aliyuncs.com/api/v1` | OpenAI 兼容图像端点 |
+| `AGENTMESH_IMAGE_API_KEY` | — | 图像服务 key |
+| `AGENTMESH_IMAGE_MODEL` | e.g. `wanx-v1` | 图像模型 |
+| `AGENTMESH_IMAGE_SIZE` | 默认 `1024x1024` | 生成尺寸 |
+
+```bash
+cd backend && .venv/Scripts/python -m scripts.demo_real_image
+# 真实生成图片（artifacts/demo_real_image_*.jpg）→ Pillow 解码真实像素评分 → 不合格自动 refine（已验证）
+```
+
+无视觉模型 key 时，`app/agents/image_critic.py` 的启发式 Critic 直接分析真实像素
+（尺寸/亮度/色彩），不依赖 VLM。
+
+#### 直接和 Agent 对话生成图片（API / 前端聊天）
+
+`AgentService` 已接入图像意图识别：goal 命中关键词（画/生成/图片/海报/image/draw…）
+时自动走图像链路——**真实 ImageProvider 生成 → 截图以 data URL 事件推给前端
+（TracePanel 直接渲染显示）→ 图片落盘 `backend/artifacts/task_*.jpg`**（实测跑通）。
+
+启动后端后（`python -m uvicorn app.main:app --reload`），在 ChatConsole 或直接调 API 输入：
+
+- 「画一只赛博朋克猫」
+- 「生成一张霓虹森林的插画」
+- 「画一只蓬松的白色毛球生物，圆眼睛，淡粉色背景，卡通风格」
+- 「draw a mechanical cat」
+
+> ⚠️ 改代码后**必须重启后端**（前端 `/api` 代理到 `127.0.0.1:8000`，旧进程不会自动加载新代码）。
+
+可靠性保证：即使模型偶尔不按 JSON 指令走（直接回文字），图像任务也会**兜底**——
+`AgentSession` 检测到图像意图但未生成图时，直接用你的描述作为 prompt 强制生成并推送截图。
+
+说明：`deepseek-chat` 是纯文本模型，无法"看"生成的图，因此截图不会发回模型
+（`max_images_count=0`），模型按指令生成后直接输出 finished；将来配了视觉模型 key
+（如 `qwen-vl-max`）即可升级为"看图自检"闭环。
+
+### 3. SQLite 持久化（Task/Session/Event 落盘）
+
+DAO 层新增 SQLite 实现（标准库 `sqlite3` + `asyncio.to_thread`，零新依赖），
+内存/落盘一键切换：
+
+```bash
+set AGENTMESH_DAO=sqlite            # 或写入 .env：AGENTMESH_DAO=sqlite
+# 可选：AGENTMESH_DB_PATH=D:\path\to\agentmesh.db（缺省 backend/data/agentmesh.db）
+cd backend && python -m uvicorn app.main:app --reload
+```
+
+已验证：任务在服务器重启后依然存在（跨进程落盘）。不设该变量时仍为内存实现，行为不变。
+
 ## 三大 Demo
 
 | Demo | 说明 | 脚本 |
 |---|---|---|
-| 1. 图像生成自检 | 生成 → Critic 评分 → 自动 refine → 通过 | `python -m scripts.demo_image_gen` |
+| 1. 图像生成自检 | 生成 → Critic 评分 → 自动 refine → 通过（mock） | `python -m scripts.demo_image_gen` |
 | 2. 网页任务自动化 | 浏览器自动化（需 Playwright，当前 mock） | — |
 | 3. 知识库问答 + HITL | RAG 检索 + 高危审批 | `python -m scripts.demo_rag_qa` / `python -m scripts.demo_hitl` |
+| 4. **真实模型链路** | 真实 DeepSeek + RAG 工具调用全链路（需 API key） | `python -m scripts.demo_real_chain` |
+| 5. **真实图像生成** | pollinations/OpenAI 兼容后端 + 像素级 Critic 自检闭环 | `python -m scripts.demo_real_image` |
 
-Demo 1/3 用 mock 模型即可跑通（`cd backend && .venv/Scripts/python -m scripts.demo_image_gen`）。
+Demo 1/3 用 mock 模型即可跑通（`cd backend && .venv/Scripts/python -m scripts.demo_image_gen`）；Demo 4 需要 `DEEPSEEK_API_KEY`，Demo 5 默认用免 key 的 pollinations。
 
 ## Benchmark
 

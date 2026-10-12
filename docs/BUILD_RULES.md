@@ -29,11 +29,16 @@
 
 **✅ 全部 14 个阶段完成**（Phase 0 源码调研在规划阶段完成）。
 
+**✅ 增强轮 R1–R3 完成**（真实能力接入）：
+- R1 真实模型链路：`scripts/demo_real_chain.py`（真实 DeepSeek + RAG 工具调用全链路）+ API 端到端实测
+- R2 真实图像后端：`HTTPImageProvider`（pollinations / OpenAI 兼容）+ 像素级启发式 Critic（无 VLM 也可用）
+- R3 SQLite 持久化：`dao/sqlite.py` 落盘实现 + `AGENTMESH_DAO=sqlite` 环境变量切换（内存为默认，行为不变）
+
 **后续可选增强**（非必须，作为迭代方向）：
-- 接真实模型（DeepSeek/Qwen）跑通真实链路 + 真实评估
-- DAO/Memory 接 PostgreSQL/Redis/Qdrant 持久化（compose 已占位）
+- 图像后端换自建 ComfyUI/diffusers（本地推理，无第三方依赖）
+- DAO 再接 PostgreSQL/Redis/Qdrant（compose 已占位；SQLite 已先行落地）
 - Playwright 浏览器 Operator（Demo 2 网页自动化）
-- 完整评估集（§26 的 25 条）+ CSV 报告
+- 完整评估集（§26 的 25 条）+ CSV 报告 + 真实模型跑 `run_eval`
 - 前端补齐 Workflow 图 / Memory / Knowledge 面板 + 认证对接 + E2E 测试
 
 ---
