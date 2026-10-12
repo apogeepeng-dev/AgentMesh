@@ -135,6 +135,23 @@ body {
   display: block;
 }
 
+/* 流式接收中的光标：明确区分"还在生成"与"已经说完" */
+.msg.assistant.streaming::after {
+  content: '▍';
+  margin-left: 2px;
+  animation: caret-blink 1s step-end infinite;
+}
+
+@keyframes caret-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
 .msg .meta {
   font-size: 11px;
   color: var(--text-muted);

@@ -79,6 +79,7 @@ export async function streamEvents(
   onEvent: (event: TraceEvent) => void,
 ): Promise<void> {
   const res = await fetch(`/api/tasks/${taskId}/stream`)
+  if (!res.ok) throw new Error(`事件流连接失败：${res.status}`)
   if (!res.body) return
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -100,4 +101,30 @@ export async function streamEvents(
       }
     }
   }
+}
+
+/**
+ * 回放已落库的事件（断线重连）。
+ *
+ * 只返回 durable 事件——流式增量不落库。这是安全的：整段内容由
+ * assistant_message 承载，而回放的 seq 与推流的 seq 是同一套编号
+ * （见后端 AgentSession._drain），所以 after 游标不会漏事件。
+ */
+export async function replayEvents(taskId: string, afterSeq = 0): Promise<TraceEvent[]> {
+  const res = await fetch(`/api/tasks/${taskId}/events?after=${afterSeq}`)
+  if (!res.ok) throw new Error(`事件回放失败：${res.status}`)
+  const stored = (await res.json()) as Array<{
+    id: string
+    type: string
+    data: Record<string, unknown>
+    seq: number
+    timestamp: number
+  }>
+  return stored.map((e) => ({
+    id: e.id,
+    type: e.type,
+    data: e.data,
+    seq: e.seq,
+    timestamp: e.timestamp,
+  }))
 }

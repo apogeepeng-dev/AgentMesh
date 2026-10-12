@@ -29,6 +29,9 @@ export default function ChatConsole({ messages, onSend }: Props) {
               </div>
             )
           }
+          // 空壳消息不渲染：纯动作轮的流式增量剥完协议后可能暂时为空，
+          // 直接跳过，避免闪出一个空气泡
+          if (!m.image && !m.content) return null
           // 带图消息：生成的图片直接内嵌在对话里
           if (m.image) {
             return (
@@ -39,7 +42,7 @@ export default function ChatConsole({ messages, onSend }: Props) {
             )
           }
           return (
-            <div key={i} className={`msg ${m.role}`}>
+            <div key={i} className={`msg ${m.role}${m.streaming ? ' streaming' : ''}`}>
               {m.content}
             </div>
           )
