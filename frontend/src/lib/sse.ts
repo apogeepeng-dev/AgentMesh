@@ -4,6 +4,13 @@ export interface TraceEvent {
   data: Record<string, unknown>
   seq: number
   timestamp: number
+  /**
+   * 该事件是否为"只推流、不落库"的瞬时事件。
+   *
+   * 后端对这类事件不推进 seq 游标（复用当前 durable 游标），因此它不会出现在
+   * `events?after=` 的回放里——整段内容由随后的 assistant_message 承载。
+   */
+  streaming?: boolean
 }
 
 export interface Message {
