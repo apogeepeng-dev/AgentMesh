@@ -20,11 +20,30 @@ export default function ChatConsole({ messages, onSend }: Props) {
     <>
       <div className="panel-title">Chat Console</div>
       <div className="chat">
-        {messages.map((m, i) => (
-          <div key={i} className={`msg ${m.role}`}>
-            {m.content}
-          </div>
-        ))}
+        {messages.map((m, i) => {
+          // 状态条：工具执行中的进度反馈（如"正在生成图片…"）
+          if (m.role === 'status') {
+            return (
+              <div key={i} className="msg status">
+                {m.content}
+              </div>
+            )
+          }
+          // 带图消息：生成的图片直接内嵌在对话里
+          if (m.image) {
+            return (
+              <div key={i} className="msg assistant">
+                {m.content && <div style={{ marginBottom: 6 }}>{m.content}</div>}
+                <img src={m.image} alt="生成结果" className="chat-image" />
+              </div>
+            )
+          }
+          return (
+            <div key={i} className={`msg ${m.role}`}>
+              {m.content}
+            </div>
+          )
+        })}
       </div>
       <div className="input-row">
         <input

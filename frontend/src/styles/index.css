@@ -117,6 +117,24 @@ body {
   border: 1px solid var(--border);
 }
 
+/* 状态条：工具执行的进度反馈（居中弱化样式，与正对话区分） */
+.msg.status {
+  align-self: center;
+  background: transparent;
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+/* 聊天内嵌的生成图片 */
+.chat-image {
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 8px;
+  display: block;
+}
+
 .msg .meta {
   font-size: 11px;
   color: var(--text-muted);

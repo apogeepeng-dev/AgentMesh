@@ -6,13 +6,30 @@ export interface Task {
   status: string
 }
 
-export async function createTask(goal: string): Promise<Task> {
+export async function createTask(goal: string, sessionId?: string | null): Promise<Task> {
   const res = await fetch('/api/tasks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ goal }),
+    // session_id 随消息上传：后端据此回灌同会话历史，实现多轮记忆
+    body: JSON.stringify({ goal, session_id: sessionId ?? null }),
   })
   if (!res.ok) throw new Error(`创建任务失败：${res.status}`)
+  return res.json()
+}
+
+export interface Session {
+  id: string
+  title: string
+}
+
+/** 创建会话，返回带 id 的 Session。 */
+export async function createSession(title = '新会话'): Promise<Session> {
+  const res = await fetch('/api/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+  if (!res.ok) throw new Error(`创建会话失败：${res.status}`)
   return res.json()
 }
 
