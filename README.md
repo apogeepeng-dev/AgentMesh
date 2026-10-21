@@ -32,7 +32,7 @@ flowchart TD
 - **LangGraph 多智能体编排**：Supervisor 路由 + Critic-refine 自动迭代收敛（有上限防死循环）。
 - **MCP 统一工具接入**：多 transport（stdio 已实现，SSE/HTTP 后置）、权限白名单、高危审批、调用追踪。
 - **多模态**：VLM 图像理解/生成 + Critic 视觉自检闭环（含无 VLM 时的像素级启发式评审）。
-- **RAG 检索链路**：文档解析 → 结构感知切块 → bge-m3 嵌入 → BM25+稠密 RRF 混合检索 → cross-encoder 重排，带 234 条真实标注的消融评测（R@5 0.838 → **0.949**）。**注：接进 Agent 主链路属待办**（`knowledge_search` 目前仅在 demo 中验证）。
+- **RAG 检索链路（已接入 Agent）**：文档解析 → 结构感知切块 → bge-m3 嵌入 → BM25+稠密 RRF 混合检索 → 可选 cross-encoder 重排。带 234 条真实标注的四臂消融（R@5 0.838 → **0.949**）。`AGENTMESH_KNOWLEDGE=on` 后 Agent 自主调用 `knowledge_search`，工具返回带 `《文档》 › 章节（页）` 溯源，答案可标注引用。**重排默认关闭**：实测混合检索 231ms、加 CPU 重排变成 15.6s（67×），而小语料下答案没有差异。
 - **Observability**：全链路 Trace + Token/Cost/Latency + SSE 实时回放 + 断线重连（推流与回放共用同一套 seq）。
 - **HITL / 安全**：高危操作审批、JWT/RBAC、限流。
 - **工程化**：Docker Compose 一键部署 + 评估 Benchmark。

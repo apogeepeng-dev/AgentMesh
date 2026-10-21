@@ -23,6 +23,7 @@ import os
 from collections.abc import Sequence
 
 from app.rag.embedder import Embedder
+from app.rag.model_paths import load_target
 
 DEFAULT_MODEL_NAME = "BAAI/bge-m3"
 DEFAULT_BATCH_SIZE = 16
@@ -88,7 +89,9 @@ class BgeM3Embedder(Embedder):
                     "请安装：pip install sentence-transformers"
                 ) from exc
             cached = SentenceTransformer(
-                self.model_name,
+                # 优先用本地 snapshot 路径：直接传 repo id 时部分子加载路径会回连
+                # Hub，离线/内网下会报成"Unrecognized processing class"（误导性极强）
+                load_target(self.model_name, self.cache_dir),
                 device=self.device,
                 cache_folder=self.cache_dir,
             )

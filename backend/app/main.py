@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import (
     approvals_router,
     auth_router,
+    knowledge_router,
     sessions_router,
     tasks_router,
     traces_router,
@@ -33,6 +34,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(approvals_router)
     app.include_router(tasks_router)
+    app.include_router(knowledge_router)
     app.include_router(sessions_router)
     app.include_router(traces_router)
 

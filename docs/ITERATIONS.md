@@ -12,7 +12,7 @@
 
 | # | 主题包 | 状态 | 关键数字 | 对应 JD 条目 |
 |---|---|---|---|---|
-| 1 | RAG 知识增强链路（骨架 → 可用） | 未开始 | — | 第 5 条 |
+| 1 | RAG 知识增强链路（骨架 → 可用） | ✅ 已接入产品主链路（Agent 工具 + 知识库 API）；重排默认关闭 | 检索 231ms（混合）/ 15567ms（CPU 重排，67×）；端到端答案带《文档》（页）引用 | 第 5 条 |
 | 2 | 上下文窗口与 Token 预算管理 | 未开始 | — | 第 3 条 |
 | 3 | 生产级 HITL（挂起-恢复-单次授权-审计） | 未开始 | — | 第 3/8 条 |
 | 4 | 多智能体编排接入产品主链路 | 未开始 | — | 第 4 条 |
@@ -26,6 +26,9 @@
 
 | 主题 | 一句话卖点 | 关键数字 | 日期 |
 |---|---|---|---|
+| 重排的真实成本 | CPU 上 bge-reranker-v2-m3 单查询 **15.6s**，混合检索只要 **231ms**——重排默认关闭 | 231ms → 15567ms（67×） | 2026-10-21 |
+| 离线加载误导性报错 | 传 repo id 会回连 Hub，超时被报成"仓库缺 tokenizer"；改为先解析本地 snapshot | 本地路径 vs repo id 对照 | 2026-10-21 |
+| 空知识库不该注册工具 | 空库注册了只会白跑一轮工具调用拿到"未找到" | 空库/有库两种断言 | 2026-10-21 |
 | 流式重连编号 | 推流与回放两套 seq，重连会**跳过 final_answer**；统一为落库分配的那一套 | 对每条 durable 事件重连都能对上 | 2026-10-12 |
 | TTFT 口径 | 只记"首个 chunk"会把用户等待**虚低 4.1–5.1 倍**，改为两个口径都报 | 138–186ms vs 624–801ms | 2026-10-12 |
 | 流式协议剥离 | ReAct 下助手正文就是动作 JSON，必须保证半截 JSON **一个字都不泄漏** | 对每个前缀断言过 | 2026-10-12 |
@@ -164,6 +167,111 @@
 ---
 
 ## （新记录从这里开始，最新日期在最上）
+
+## 2026-10-21
+
+### [主题 1 · RAG] 接进产品主链路：Agent 自主检索 + 知识库 API + 重排成本实测
+
+- **变更类型**：功能新增（产品接线）+ 性能测量
+- **背景与问题**：RAG 的检索链路（结构切块 → bge-m3 → Qdrant → BM25 混合 → RRF → 重排）
+  与四臂消融评测早已完成（R@5 0.838 → 0.949），但**产品里一点都没用上**：
+  `AgentService._build_agent` 里是空的 `ToolManager()`，`build_knowledge_search_tool`
+  全仓库只在 demo 脚本里被调用过。也就是说简历上写"RAG 知识增强"，Agent 却调不到它。
+- **候选方案与取舍**：
+  - **① 知识库实例放哪**：每个任务新建 vs **进程级单例（`lru_cache`）** → 选后者。
+    bge-m3 权重 2.2GB，每任务重建等于每次请求都可能触达模型加载。
+  - **② 默认是否启用**：默认开 vs **默认关（`off`），`auto`/`on` 可选** → 选后者。
+    重依赖 + 首查询要加载 2.2GB，默认开会把所有普通对话的首次请求拖慢几十秒。
+  - **③ 空知识库要不要注册工具**：注册（模型自己发现没内容）vs **有内容才注册** → 选后者。
+    空库注册只会让模型白跑一轮工具调用、拿到"未找到相关内容"，既慢又污染对话。
+  - **④ 重排默认开关**：默认开 vs **默认关** → 选关，依据是实测数字（见下）。
+- **实现要点**：
+  1. `app/rag/knowledge_base.py`：`KnowledgeBase` 把"切块 → 稠密编码 → 稠密+稀疏共用同一份
+     chunk → RRF → 可选重排"组装起来；`resolve_knowledge_base()` 三态开关
+     （`off` / `auto` 依赖可用即启用 / `on` 失败即抛，不静默降级）。
+  2. 入库支持两种输入：`text` 直给正文、`path` 给本地文件（PDF 走分页解析保留页边界，
+     结构识别才拿得到章节）。
+  3. `knowledge_search` 工具输出**带溯源**（`[1] 《文档》 › 章节（p.12-13）` + 正文）。
+     只丢正文，模型只能编出处；要它标注引用，就得先让它看到引用。
+     工具侧还兜住 `top_k` 上限（模型会传 50），并把"没检索到"显式说清楚。
+  4. `AgentService`：`knowledge_base` 注入 + `_build_tool_manager()` + 追加
+     `KNOWLEDGE_HINT` 检索指引（用追加而非替换，不覆盖调用方自定义提示词）。
+  5. API：`POST /api/knowledge/documents`、`POST /api/knowledge/search`、
+     `GET /api/knowledge/stats`；未启用统一 503 并说明怎么启用（不做"能调但永远检索不到"的假成功）。
+  6. `app/rag/model_paths.py`：**加载前先把 repo id 解析成本地 snapshot 目录**（见踩坑 1）。
+- **改动清单**：
+
+  | 文件 | 位置 | 改了什么 | 为什么 |
+  |---|---|---|---|
+  | `app/rag/knowledge_base.py` | 新增 | KnowledgeBase + 三态工厂 | 把评测链路组装成产品可用单例 |
+  | `app/rag/knowledge.py` | 重写 | 带溯源的输出 + `top_k` 上限 + Protocol 契约 | 让"能引用"成为可能 |
+  | `app/rag/model_paths.py` | 新增 | repo id → 本地 snapshot 解析 | 离线/内网可用（踩坑 1） |
+  | `app/rag/embedder_bge.py`、`reranker.py` | `_load` | 改用 `load_target(...)` | 同上 |
+  | `app/api/routes/knowledge.py` | 新增 | 3 个端点 + 503 语义 | 对外能力 |
+  | `app/api/schemas.py` | 追加 | 知识库 6 个 schema | 契约 |
+  | `app/api/deps.py` | `get_knowledge_base_service` / `get_agent_service` | 注入知识库 | 依赖注入 |
+  | `app/services/agent_service.py` | `_build_tool_manager` / `_agent_instructions` | 注册工具 + 追加指引 | **接进主链路的关键一处** |
+  | `app/core/config.py` | `Settings` | `knowledge` / `rerank` / 切块参数 | 配置面 |
+  | `scripts/demo_rag_agent.py` | 新增 | 真实端到端验证脚本 | 出数字 |
+  | `tests/test_knowledge_base.py`（16）、`tests/test_knowledge_api.py`（12） | 新增 | 单测 + API + 接线 | 回归防护 |
+
+- **验证与数据**（真实 bge-m3 + 真实 DeepSeek，3 篇内部文档）：
+  - **链路接通**：Agent **自主调用 `knowledge_search` 2 次**（一次问"墨衡"，一次问差旅标准），
+    工具结果带 `《内部平台说明》（p.1）`、`《差旅报销制度》（p.1）`；
+    最终答案含「墨衡」与「600 元」，并逐条标注引用章节。
+  - **检索延迟（含查询编码）**：
+
+    | 配置 | 单次检索 | 端到端 demo 总耗时 |
+    |---|---|---|
+    | 混合检索（稠密 + BM25 + RRF） | **231 ms** | 28.3 s |
+    | 混合 + cross-encoder 重排（bge-reranker-v2-m3, CPU） | **15 567 ms** | 48.2 s |
+
+    → 重排 **+15.3 秒/查询（67×）**，而两版答案都答对了。因此**重排默认关闭**，
+    并新增 `knowledge_rerank_model` 允许换轻量模型（评测里 mmarco-mMiniLMv2 约 0.85s/查询）。
+  - 测试：`422 → 450 passed`；`ruff check app scripts tests` 全过。
+- **踩坑与改进**：
+  1. **离线环境下 bge-m3 加载报了一个完全误导的错误**：真实端到端第一次跑就崩在
+     `ValueError: Unrecognized processing class in BAAI/bge-m3. Can't instantiate a
+     processor, a tokenizer, ...`——看起来像"模型仓库缺 tokenizer 文件"。
+     实测对照才发现：**同一个 snapshot 用本地路径加载完全正常**（中文分词都对），
+     只有传 **repo id** 时才会失败，真实原因是 sentence-transformers 的部分子加载路径
+     会回连 HuggingFace Hub，而本机连不上（`ConnectTimeout`），最终被 `AutoProcessor`
+     包装成那句误导性的"Unrecognized processing class"。
+     修法：加载前用 `snapshot_download(..., local_files_only=True)` 把 repo id 解析成
+     本地目录。**离线部署本来就不该依赖 hub 可用**，这是产品需求而非权宜之计。
+     顺带发现自己的第一版判断逻辑也错了一次：用"含 `/`"判断是否本地路径，而 repo id
+     也带 `/`、Windows 的 `altsep` 正是 `/`——等于没修。改用"绝对路径或目录存在"。
+  2. **重排的收益在 3 篇文档上根本测不出来**：两版答案都对，但代价是 67 倍延迟。
+     结论不是"重排没用"，而是**重排解决的是"召回池大 + 稠密噪声高"的问题**——
+     这正是 234 条标注、500+ chunk 的评测设置。小知识库上开重排是纯亏。
+  3. **空知识库注册工具是负优化**：模型会先调一次工具、拿到"未找到相关内容"，
+     然后才回答，多一轮往返。改成 `has_documents` 为真才注册。
+- **⭐ 面试可用点**：
+  - "我把 RAG 从'评测能跑'接到'产品能用'。之前它只活在 demo 脚本里，Agent 的空工具表
+    根本调不到。接进去之后真实跑了端到端：Agent 自己决定调两次知识库检索，答案里逐条
+    标了《差旅报销制度》（p.1）第一章——**引用不是我拼的，是工具返回里带了溯源，
+    模型才标得出来**。"
+  - "重排我本来想默认开，毕竟消融里它让 Recall@1 涨了 25.6pp。但真实产品测出来：
+    **混合检索 231ms，加上 cross-encoder 重排变成 15.5 秒，慢 67 倍**，而 3 篇文档的场景
+    答案一模一样。所以我把它默认关了，并把口径写进文档——**离线评测的收益和线上延迟
+    是必须一起看的两个数**，只看 Recall 涨了就上，是拿用户体验换指标。"
+  - "第一次跑真实链路就崩了，报的是'BAAI/bge-m3 里认不出 processing class'，
+    看着像模型仓库缺文件。我没有去重新下载 2.2GB，而是做了个对照：
+    同一份本地 snapshot 用路径加载完全正常、用 repo id 就失败——真正原因是
+    sentence-transformers 的子加载路径会回连 Hub，而我这里连不上 hub，超时被包装成了
+    那句完全不相关的错误。修法是加载前解析成本地目录。**离线部署本来就不该依赖 hub。**"
+- **待办 / 残留风险**：
+  1. 增量入库用 upsert 语义，**不会删除本次没生成的旧 chunk**；改切块参数重灌前需先清空
+     （评测侧有 `recreate()`，产品侧还没做 `DELETE /documents/{id}`）。
+  2. 入库是**同步语义**（请求内完成切块 + 编码）：大 PDF 会阻塞该请求（可用，但不适合大文件）。
+  3. 知识库默认 `off`，`auto` 只在进程启动时判断一次；装了依赖后需重启才生效。
+  4. 检索暂不支持元数据过滤（`HybridRetriever.search` 没有 `filters` 参数），
+     多租户/按文档筛选要补。
+  5. 重排的轻量替代（mmarco）尚未接入 `knowledge_rerank_model` 的默认值验证。
+
+- **相关文件**：`backend/app/rag/{knowledge,knowledge_base,model_paths}.py`、
+  `backend/app/api/routes/knowledge.py`、`backend/app/services/agent_service.py`、
+  `backend/scripts/demo_rag_agent.py`、`backend/tests/test_knowledge_{base,api}.py`
 
 ## 2026-10-12
 

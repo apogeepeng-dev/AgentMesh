@@ -26,6 +26,8 @@ from app.operators.http_image_provider import create_image_provider
 from app.operators.image import ImageOperator
 from app.operators.image_provider import ImageProvider
 from app.operators.noop import NoopOperator
+from app.rag.knowledge import build_knowledge_search_tool
+from app.rag.knowledge_base import KnowledgeBase
 from app.runtime.core.agent import Agent
 from app.runtime.core.execution_controller import AgentStatus
 from app.runtime.event.bus import EventStreamProcessor, is_streaming_event_type
@@ -38,6 +40,15 @@ from app.runtime.operator.base import Action, Operator
 from app.runtime.tool.registry import ToolManager
 
 DEFAULT_INSTRUCTIONS = "你是 AgentMesh 的智能助手，请根据用户目标逐步完成任务。"
+
+#: 接入知识库后追加的检索指引。
+#: 用"追加"而不是替换默认 instructions，是为了不覆盖调用方传入的自定义提示词；
+#: 只加"先检索再回答 + 标注来源"，不强制 JSON 输出（避免与工具调用互相干扰）。
+KNOWLEDGE_HINT = (
+    "\n\n你可以调用 `knowledge_search` 工具检索企业知识库。"
+    "遇到事实、数据、政策、流程类问题时，应先检索再作答；"
+    "答案中请标注引用的文档与章节（工具会返回带来源的片段）。"
+)
 
 IMAGE_AGENT_INSTRUCTIONS = (
     "你是图像生成 Agent。用户要一张图时，按两步输出 JSON：\n"
@@ -240,6 +251,7 @@ class AgentService:
         operator_factory: Callable[[], Operator] = NoopOperator,
         instructions: str = DEFAULT_INSTRUCTIONS,
         image_provider_factory: Callable[[], ImageProvider] | None = None,
+        knowledge_base: KnowledgeBase | None = None,
     ) -> None:
         self.dao = dao_factory
         self._client_factory = client_factory
@@ -247,6 +259,8 @@ class AgentService:
         self.instructions = instructions
         # 图像链路默认用真实 HTTP Provider（pollinations / OpenAI 兼容）；测试可注入 mock
         self._image_provider_factory = image_provider_factory or create_image_provider
+        # 知识库（RAG）。默认 None = 不注册检索工具，行为与以前一致
+        self.knowledge_base = knowledge_base
         self._sessions: dict[str, AgentSession] = {}
 
     async def create_task(
@@ -356,6 +370,23 @@ class AgentService:
         events = await self.dao.event_store().get_events(task_id)
         return build_trace(task_id, events, model_id=task.model_id)
 
+    def _build_tool_manager(self) -> ToolManager:
+        """组装本次 Agent 可用的工具。
+
+        知识库**有内容时**才注册 ``knowledge_search``：空库注册了只会让模型白跑一轮
+        工具调用、拿到"未找到相关内容"，既慢又污染对话。
+        """
+        manager = ToolManager()
+        if self.knowledge_base is not None and self.knowledge_base.has_documents:
+            manager.add_tool(build_knowledge_search_tool(self.knowledge_base.retriever))
+        return manager
+
+    def _agent_instructions(self) -> str:
+        """有知识库时追加检索指引（不覆盖用户自定义的 instructions）。"""
+        if self.knowledge_base is None or not self.knowledge_base.has_documents:
+            return self.instructions
+        return self.instructions + KNOWLEDGE_HINT
+
     def _build_agent(self, task: Task) -> Agent:
         model = resolve_model(task.model_id)
         client = self._client_factory(model)
@@ -371,10 +402,10 @@ class AgentService:
                 max_images_count=0,
             )
         return Agent(
-            instructions=self.instructions,
+            instructions=self._agent_instructions(),
             model=model,
             client=client,
-            tool_manager=ToolManager(),
+            tool_manager=self._build_tool_manager(),
             operator=self._operator_factory(),
             event_stream=EventStreamProcessor(),
         )

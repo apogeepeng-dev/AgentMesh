@@ -67,6 +67,23 @@ class Settings(BaseSettings):
     qdrant_path: str | None = None
     qdrant_collection: str = "agentmesh_chunks"
 
+    # ---- 知识库（RAG 接入 Agent 主链路）----
+    # off（默认）：不启用。bge-m3 权重约 2.2GB，默认开启会让首次请求卡住
+    # auto：依赖装了就启用，没装静默降级
+    # on：必须启用，依赖缺失直接报错（fail fast，而不是悄悄"检索不到"）
+    knowledge: str = "off"
+    knowledge_collection: str = "agentmesh_knowledge"
+    # 重排默认关闭：实测 CPU 上 bge-reranker-v2-m3 单次查询 +15.6s（231ms → 15567ms），
+    # 对交互式对话不可接受；且小知识库下重排对答案没有可测收益。
+    # 语料大、召回噪声高时再打开（或换更轻的重排模型，见 knowledge_rerank_model）。
+    knowledge_rerank: bool = False
+    # 指定重排模型（缺省用 BgeReranker 自带的 bge-reranker-v2-m3）
+    knowledge_rerank_model: str | None = None
+    knowledge_max_tokens: int = 500
+    knowledge_overlap_tokens: int = 50
+    # 重排前的召回池大小
+    knowledge_candidate_k: int = 20
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -45,10 +45,28 @@
 - 实测数字：用户看到第一个字 **624–801ms**（非流式 1289–1492ms，提前 0.6–0.8s）；
   后端测试 `372 → 403`，前端 vitest `5 → 33`
 
+**✅ 后续迭代 B 完成：任务停止链路**（细节见 git `60cc51c`）：
+- `POST /api/tasks/{id}/stop`（幂等 202）+ `ExecutionController.abort_event`（可 await 的中止信号）
+- 四层检查点：流式 chunk 间 / 每个工具前 / `_think` 后（不执行半截输出）/ 状态机终端态守卫
+- `AgentSession.abort()` 先写 `SYSTEM{stop_requested}` 审计事件再置中止；前端加停止按钮
+- 后端测试 `403 → 422`
+
+**✅ 后续迭代 A 完成：RAG 接入产品主链路**（细节见 `ITERATIONS.md` 2026-10-21）：
+- `app/rag/knowledge_base.py`：切块 → bge-m3 → 稠密+BM25 共用同一份 chunk → RRF → 可选重排，
+  进程级单例；`AGENTMESH_KNOWLEDGE=off|auto|on` 三态开关
+- `AgentService` 在知识库**有内容时**才注册 `knowledge_search`（空库注册是负优化），
+  工具返回带 `《文档》 › 章节（页）` 溯源，答案可标注引用
+- 知识库 API：`POST /documents`、`POST /search`、`GET /stats`（未启用返回 503 并说明怎么开）
+- **顺带修掉离线加载的误导性报错**：传 repo id 会回连 Hub 超时，被报成"仓库缺 tokenizer"；
+  改为先解析本地 snapshot 路径
+- 实测：混合检索 **231ms** vs 加 CPU 重排 **15567ms（67×）** → 重排默认关闭；
+  后端测试 `422 → 450`
+
 **后续可选增强**（非必须，作为迭代方向）：
 - 流式收尾：`assistant_streaming_tool_call` 默认关（同 tarko）；`first_content_ms` 未进 Trace 聚合
 - 主题 2 上下文窗口与 Token 预算管理 / 主题 3 生产级 HITL / 主题 4 多智能体编排接入产品主链路
-- 主题 1 剩余：`knowledge_search` 接进 `AgentService` 主链路（目前只在 demo 里）+ 知识库 API
+- 知识库剩余：增量入库不删旧 chunk（缺 `DELETE /documents/{id}`）、检索无元数据过滤、
+  大文件入库是同步阻塞、重排轻量模型（mmarco）未验证
 - 图像后端换自建 ComfyUI/diffusers（本地推理，无第三方依赖）
 - DAO 再接 PostgreSQL/Redis/Qdrant（compose 已占位；SQLite 已先行落地）
 - Playwright 浏览器 Operator（Demo 2 网页自动化）

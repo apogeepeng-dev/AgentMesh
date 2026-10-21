@@ -21,6 +21,7 @@ import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
+from app.rag.model_paths import load_target
 from app.rag.vector_store import ScoredChunk
 
 DEFAULT_MODEL_NAME = "BAAI/bge-reranker-v2-m3"
@@ -88,7 +89,9 @@ class BgeReranker(Reranker):
             ) from exc
 
         model = CrossEncoder(
-            self.model_name,
+            # 同 embedder：优先本地 snapshot，避免离线环境下"回连 Hub 超时"
+            # 被误报成模型仓库缺文件
+            load_target(self.model_name, self.cache_dir),
             device=self.device,
             max_length=self.max_length,
             cache_folder=self.cache_dir,
