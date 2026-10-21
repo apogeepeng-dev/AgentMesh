@@ -69,6 +69,14 @@ export interface Approval {
   id: string
   tool_name: string
   status: string
+  task_id?: string | null
+  /** 参数摘要（后端已截断），用于让人知道"到底要执行什么" */
+  arguments?: Record<string, unknown>
+  risk?: string
+  created_at?: number
+  decided_at?: number | null
+  decided_by?: string | null
+  note?: string | null
 }
 
 export async function listApprovals(): Promise<Approval[]> {
@@ -77,12 +85,22 @@ export async function listApprovals(): Promise<Approval[]> {
   return res.json()
 }
 
-export async function approveApproval(id: string): Promise<void> {
-  await fetch(`/api/approvals/${id}/approve`, { method: 'POST' })
+/** 批准某审批：会**唤醒挂起中的 Agent**，让它继续执行那次工具调用。 */
+export async function approveApproval(id: string, decidedBy = 'admin'): Promise<void> {
+  await fetch(`/api/approvals/${id}/approve?decided_by=${encodeURIComponent(decidedBy)}`, {
+    method: 'POST',
+  })
 }
 
-export async function denyApproval(id: string): Promise<void> {
-  await fetch(`/api/approvals/${id}/deny`, { method: 'POST' })
+/** 拒绝某审批：被拦下的工具不执行，模型会收到工具错误并改道（任务不会失败）。 */
+export async function denyApproval(
+  id: string,
+  decidedBy = 'admin',
+  note?: string,
+): Promise<void> {
+  const params = new URLSearchParams({ decided_by: decidedBy })
+  if (note) params.set('note', note)
+  await fetch(`/api/approvals/${id}/deny?${params.toString()}`, { method: 'POST' })
 }
 
 /** 通过 GET 流式读取任务事件，逐条回调。 */

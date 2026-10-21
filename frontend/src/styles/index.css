@@ -288,12 +288,37 @@ body {
 
 .approval-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+
+.approval-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.approval-risk {
+  background: var(--warning);
+  color: #1a1a1a;
+}
+
+/* 参数摘要：让人看清"到底要执行什么"再决定批不批 */
+.approval-args {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.approval-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.8;
 }
 
 .approval-name {

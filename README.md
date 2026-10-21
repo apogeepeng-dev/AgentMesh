@@ -34,7 +34,7 @@ flowchart TD
 - **多模态**：VLM 图像理解/生成 + Critic 视觉自检闭环（含无 VLM 时的像素级启发式评审）。
 - **RAG 检索链路（已接入 Agent）**：文档解析 → 结构感知切块 → bge-m3 嵌入 → BM25+稠密 RRF 混合检索 → 可选 cross-encoder 重排。带 234 条真实标注的四臂消融（R@5 0.838 → **0.949**）。`AGENTMESH_KNOWLEDGE=on` 后 Agent 自主调用 `knowledge_search`，工具返回带 `《文档》 › 章节（页）` 溯源，答案可标注引用。**重排默认关闭**：实测混合检索 231ms、加 CPU 重排变成 15.6s（67×），而小语料下答案没有差异。
 - **Observability**：全链路 Trace + Token/Cost/Latency + SSE 实时回放 + 断线重连（推流与回放共用同一套 seq）。
-- **HITL / 安全**：高危操作审批、JWT/RBAC、限流。
+- **HITL / 安全**：高危工具（如写文件）触发审批——Agent **真的挂起**，批准后从断点继续同一次调用；拒绝只拦该工具、模型收错误改道（任务不失败）；超时与任务中止都会收敛；每次决策留可回放的审计事件。另有 JWT/RBAC、限流。
 - **工程化**：Docker Compose 一键部署 + 评估 Benchmark。
 
 ## 目录结构

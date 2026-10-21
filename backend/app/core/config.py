@@ -84,6 +84,13 @@ class Settings(BaseSettings):
     # 重排前的召回池大小
     knowledge_candidate_k: int = 20
 
+    # ---- 内置工具与 HITL ----
+    # 注册内置工具（current_time / read_workspace_file / write_workspace_file）。
+    # write_workspace_file 标了 requires_approval=True，因此打开它会启用整条审批链路。
+    builtin_tools: bool = False
+    # 等待人工审批的时长（秒）。超时按**拒绝**处理（fail-safe）
+    hitl_timeout_seconds: float = 300.0
+
 
 @lru_cache
 def get_settings() -> Settings:

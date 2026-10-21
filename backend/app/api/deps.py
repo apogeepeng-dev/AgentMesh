@@ -10,6 +10,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from app.auth.deps import get_approval_service
 from app.core.config import get_settings
 from app.dao.factory import DAOFactory, InMemoryDAOFactory
 from app.dao.sqlite import SqliteDAOFactory
@@ -36,5 +37,16 @@ def get_knowledge_base_service() -> KnowledgeBase | None:
 
 @lru_cache
 def get_agent_service() -> AgentService:
-    """AgentService 单例（真实 OpenAI 客户端工厂 + 可选知识库）。"""
-    return AgentService(get_dao_factory(), knowledge_base=get_knowledge_base_service())
+    """AgentService 单例（真实客户端 + 可选知识库 + 审批门）。
+
+    审批服务与 ``/api/approvals`` 路由**共用同一个实例**——否则前端批准了，
+    运行中的 Agent 也收不到（这是 HITL 最容易接错的一处）。
+    """
+    settings = get_settings()
+    return AgentService(
+        get_dao_factory(),
+        knowledge_base=get_knowledge_base_service(),
+        approval_service=get_approval_service(),
+        enable_builtin_tools=settings.builtin_tools,
+        approval_timeout=settings.hitl_timeout_seconds,
+    )

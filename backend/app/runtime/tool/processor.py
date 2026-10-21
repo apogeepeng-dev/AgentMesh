@@ -18,6 +18,8 @@ from app.runtime.tool.registry import ToolManager
 
 OnBefore = Callable[[ToolCall], Awaitable[None]]
 OnAfter = Callable[[ToolCall, ToolResult], Awaitable[None]]
+#: 审批门：收到完整 ToolCall（含参数，供审计），返回 True 表示"批准执行"
+ApprovalGate = Callable[[ToolCall], Awaitable[bool]]
 
 
 class ToolProcessor:
@@ -31,7 +33,7 @@ class ToolProcessor:
         on_before: OnBefore | None = None,
         on_after: OnAfter | None = None,
         on_error: OnAfter | None = None,
-        approval_gate: Callable[[str], Awaitable[bool]] | None = None,
+        approval_gate: ApprovalGate | None = None,
         should_abort: Callable[[], bool] | None = None,
     ) -> None:
         self.tool_manager = tool_manager
@@ -71,10 +73,17 @@ class ToolProcessor:
 
     async def _execute(self, call: ToolCall) -> ToolResult:
         if self.tool_manager.requires_approval(call.name):
-            allowed = await self.approval_gate(call.name) if self.approval_gate else False
+            allowed = await self.approval_gate(call) if self.approval_gate else False
             if not allowed:
+                # 错误信息回喂给模型：让它知道"被拦下了"，从而换个做法或向用户解释，
+                # 而不是以为工具坏了、反复重试同一个高危调用
                 return ToolResult(
-                    tool_call_id=call.id, name=call.name, error="需要人工审批"
+                    tool_call_id=call.id,
+                    name=call.name,
+                    error=(
+                        "高危工具需要人工审批，但未获批准（被拒绝 / 超时 / 未配置审批），"
+                        "已跳过执行。请改用其他方式，或向用户说明需要其批准。"
+                    ),
                 )
         if self.timeout_seconds is None:
             return await self.tool_manager.execute(call)

@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | RAG 知识增强链路（骨架 → 可用） | ✅ 已接入产品主链路（Agent 工具 + 知识库 API）；重排默认关闭 | 检索 231ms（混合）/ 15567ms（CPU 重排，67×）；端到端答案带《文档》（页）引用 | 第 5 条 |
 | 2 | 上下文窗口与 Token 预算管理 | 未开始 | — | 第 3 条 |
-| 3 | 生产级 HITL（挂起-恢复-单次授权-审计） | 未开始 | — | 第 3/8 条 |
+| 3 | 生产级 HITL（挂起-恢复-单次授权-审计） | ✅ 挂起-恢复闭环已跑通（内置高危工具触发）；审批历史仍为内存、多实例唤醒待做 | 拒绝后无副作用、任务不失败；决策延迟约 22ms | 第 3/8 条 |
 | 4 | 多智能体编排接入产品主链路 | 未开始 | — | 第 4 条 |
 | 5 | 评测体系（横向支撑） | 🟡 合成+真实双语料套件已完成；端到端 Agent 套件待做 | 真实语料 Recall@5 0.385（随机基线 0.063） | 通用（L3 证据来源） |
 | — | 真实语料接入（PDF 解析/清洗/自动标注） | 🟡 链路已通；标注缺陷过滤待补 | 6 篇→纳入 4 篇/80 块；泄漏拦 6/32 | 第 5 条 |
@@ -26,6 +26,10 @@
 
 | 主题 | 一句话卖点 | 关键数字 | 日期 |
 |---|---|---|---|
+| HITL 挂起语义 | 高危工具让 Agent **真的停在原地**，批准后从断点继续同一次调用 | 挂起期任务仍 running；决策延迟 22ms | 2026-10-21 |
+| 拒绝 ≠ 失败 | 拒绝一个工具只拦这次调用，模型收错误改道，任务仍 finished | 拒绝后文件未生成 | 2026-10-21 |
+| 审批的两个收敛口 | 超时按拒绝处理 + 等待与 abort_event 竞速（否则任务永久挂住） | 0.05s 超时 → expired | 2026-10-21 |
+| 会"说谎"的 demo | 契约变更后 demo 仍打印"已批准放行"而工具其实被拦；重写为断言副作用 | 文件是否存在 | 2026-10-21 |
 | 重排的真实成本 | CPU 上 bge-reranker-v2-m3 单查询 **15.6s**，混合检索只要 **231ms**——重排默认关闭 | 231ms → 15567ms（67×） | 2026-10-21 |
 | 离线加载误导性报错 | 传 repo id 会回连 Hub，超时被报成"仓库缺 tokenizer"；改为先解析本地 snapshot | 本地路径 vs repo id 对照 | 2026-10-21 |
 | 空知识库不该注册工具 | 空库注册了只会白跑一轮工具调用拿到"未找到" | 空库/有库两种断言 | 2026-10-21 |
@@ -169,6 +173,109 @@
 ## （新记录从这里开始，最新日期在最上）
 
 ## 2026-10-21
+
+### [主题 3 · HITL] 生产级审批闭环：让 Agent **真的挂起**再**从原地恢复**
+
+- **变更类型**：功能新增（HITL 闭环）+ 缺陷修复（一个会"说谎"的 demo）
+- **背景与问题**：`requires_approval` / `approval_gate` / `ApprovalService` 三件套都在，
+  但**从未连起来**：没有任何工具标高危、`_build_agent` 不注入审批门、
+  `ApprovalService` 与运行中的 Agent 没有任何连接。旧实现即使接上，语义也只是
+  "工具调用直接失败"，模型要重新推理，且没有"批准后继续同一次调用"的能力。
+- **候选方案与取舍**：
+  - **① 挂起方式**：让工具直接失败并提示"需审批" vs **在 Agent 协程里 `await` 决策**
+    → 选后者。前者丢掉上下文（模型重新推理一遍）、也做不到"批准后从原地继续"；
+    后者是真正的 suspend/resume，正好利用"任务本来就跑在后台协程里"这个既有结构。
+  - **② 拒绝的语义**：`controller.reject()`（→ 整任务 ABORTED）vs **只拦这一个工具**
+    → 选后者。用户拒绝一次写盘不该等于把整个任务判失败；模型应收到工具错误并改道。
+  - **③ 超时策略**：无限等待 vs **超时按拒绝处理（fail-safe）** → 选后者。
+    没人点按钮的高危操作必须收敛，否则任务永久挂住。
+  - **④ 审批服务实例**：`AgentService` 自建一个 vs **与 `/api/approvals` 共用单例**
+    → 选后者。否则前端批准了、运行中的 Agent 收不到——这是 HITL 最容易接错的一处。
+- **实现要点**：
+  1. `ApprovalService` 增加 `wait_for_decision`：用 `asyncio.Event` 唤醒等待中的协程，
+     并与**超时**、**任务中止信号**（`controller.abort_event`）三者竞速，
+     任一先到即收敛；状态新增 `EXPIRED` 以区分"人工拒绝"和"超时/被中止"。
+  2. 已决审批不可改判（审计必须保留第一次决定）。
+  3. `ApprovalGate`（`auth/gate.py`）：建请求 → 发 `approval_required` 事件 →
+     切 `APPROVAL_PENDING` → 等决策 → 恢复 `EXECUTING` → 发 `approval_decided`（含决策人与延迟）。
+     拒绝时**只拦工具**，不 abort 任务。
+  4. `ToolProcessor` 的审批门契约从 `Callable[[str], ...]` 改为
+     `Callable[[ToolCall], ...]`——**审批必须看到参数**，否则人根本不知道自己批的是什么。
+     拒绝时把明确原因写进工具结果回喂模型（避免它反复重试同一个高危调用）。
+  5. 新增 `app/tools/builtin.py`：`current_time` / `read_workspace_file` /
+     `write_workspace_file`，最后一条标 `requires_approval=True`；
+     文件操作限制在工作区内（路径穿越直接拒绝），写入上限 256KB。
+  6. 审批门在 Agent 构造后挂载（`_attach_approval_gate`）——它需要**该 Agent 自己的**
+     `event_stream` 与 `controller`（写事件、切状态、传中止信号）。
+  7. API：`GET /api/approvals?status=`（默认 pending，`all` 查审计历史）、
+     approve/deny 支持 `decided_by` 与拒绝原因。
+- **改动清单**：
+
+  | 文件 | 位置 | 改了什么 | 为什么 |
+  |---|---|---|---|
+  | `app/auth/approvals.py` | 重写 | 等待决策 + 超时/中止收敛 + `EXPIRED` + 审计字段 | 让"挂起-恢复"成立 |
+  | `app/auth/gate.py` | 新增 | `ApprovalGate` + 参数摘要 | 把服务、事件流、状态机接起来 |
+  | `app/tools/builtin.py` | 新增 | 3 个内置工具（1 个高危） | HITL 需要真实的高危动作 |
+  | `app/runtime/tool/processor.py` | 审批门契约 | `Callable[[ToolCall], ...]` + 更明确的拒绝文案 | 审批要看到参数；模型要知道原因 |
+  | `app/services/agent_service.py` | `_build_tool_manager` / `_attach_approval_gate` | 注册内置工具 + 挂审批门 | 产品接线 |
+  | `app/api/deps.py` | `get_agent_service` | 与审批路由共用 `get_approval_service()` | 否则批准了 Agent 收不到 |
+  | `app/api/routes/approvals.py` | 重写 | `status` 过滤 + `decided_by` / `note` | 审计 |
+  | `frontend/src/components/ApprovalPanel.tsx` | 重写 | 轮询 + 参数摘要 + 风险标记 | Agent 挂起后不刷新就看不到 |
+  | `frontend/src/api.ts` | Approval 类型 / approve / deny | 透传决策人与原因 | 审计 |
+  | `scripts/demo_hitl.py` | 重写 | 走真实 `AgentService` 链路 | 见踩坑 1 |
+  | `tests/test_approval.py`（11）、`tests/test_hitl.py`（10） | 重写/新增 | 服务 + 门 + 端到端 | 回归防护 |
+
+- **验证与数据**（`python -m scripts.demo_hitl`，脚本化模型，不消耗额度）：
+  - **批准路径**：任务启动 → 出现待审批（`write_workspace_file`，
+    参数 `{"path": "report.md", ...}`）→ **此刻任务状态仍是 `running`**（证明真的挂起）→
+    批准 → 文件写入 27 字节 → 任务 `finished` → 模型收到的工具结果 `{"result": "已写入 report.md（27 字节）"}`
+  - **拒绝路径**：同样挂起 → 拒绝 → **`report.md` 不存在**（无副作用）→
+    模型收到 `{"error": "高危工具需要人工审批，但未获批准…"}` → 任务仍 `finished`、
+    回答改为"已取消写入"
+  - **决策延迟**：两次都是约 **22 ms**（从建请求到决策）
+  - **审计**：两条路径都落了 `approval_required` + `approval_decided`
+    （含 `approval_id` / `tool_name` / `task_id` / `status` / `decided_by` / `decision_latency_ms`），
+    且可回放（durable 事件）
+  - 测试：`450 → 469 passed`；`ruff check app scripts tests` 全过
+- **踩坑与改进**：
+  1. **旧 demo 会"说谎"**：`scripts/demo_hitl.py` 里写的是
+     `approval_gate=lambda name: service.is_approved(name)`——审批门契约改成收 `ToolCall`
+     之后，`is_approved(ToolCall)` 永远为 False，于是脚本会**在工具实际被拦截的情况下
+     打印"已批准，放行执行"**。这比直接崩更糟：它演示了一个不存在的行为。
+     修法：重写 demo 走真实 `AgentService` 链路，并断言"文件是否真的存在"。
+  2. **拒绝 ≠ 任务失败**：最初想让 `controller.reject()` 直接收尾，但那样一次拒绝
+     就把整个任务判成 aborted，用户还得重跑。改成只拦该工具、状态回 `EXECUTING`，
+     模型拿到错误后自己改道——这也是更符合直觉的交互。
+  3. **等待审批必须能被"停止"打断**：`wait_for_decision` 与
+     `controller.abort_event` 竞速，否则用户在等待审批时点停止，任务会永久挂住。
+     加了 `test_stop_during_pending_approval_does_not_hang` 钉住这个行为。
+  4. **超时必须收敛**：`test_timeout_converges_as_denied`（0.05s 超时）验证
+     "没人审批 = 不执行"，且审批记录标 `expired` 而不是永远 `pending`。
+- **⭐ 面试可用点**：
+  - "HITL 我没有做成'工具调用直接失败、提示需要审批'。那种实现里模型要重新推理一遍，
+    而且批准之后也回不到原来那次调用。我让 Agent 协程**真的停在原地** `await` 决策，
+    批准后从断点继续执行同一个工具调用——这利用的是'任务本来就跑在后台协程'这个结构，
+    不需要引入工作流框架的中断机制。"
+  - "拒绝的语义我特意区分了：拒绝**一个工具**不等于任务失败。用户拒绝写盘，
+    模型应该收到工具错误然后换个办法，而不是把整个任务判成 aborted 让用户重跑。"
+  - "等待审批还有两个必须收敛的出口：**超时**和用户点**停止**。我把等待与
+    `abort_event` 做了竞速，超时按拒绝处理——**没人审批时宁可什么都不做，
+    也不能默认执行高危操作**。这两条都有测试钉住，否则就是一个会永久挂住任务的坑。"
+  - "我最开始那个 demo 是**在说谎**：审批门契约改了以后它仍然打印'已批准，放行执行'，
+    而工具其实被拦住了。所以我重写 demo 时特意断言'文件到底有没有被写出来'——
+    **演示要用副作用证明，不能只看打印**。"
+- **待办 / 残留风险**：
+  1. 审批历史只在内存（`InMemoryApprovalStore`），重启即丢；生产应落 PostgreSQL（表结构已在 §16 设计）。
+  2. `decided_by` 目前来自 query 参数（默认 `admin`），接 RBAC 后应取当前登录用户。
+  3. 审批只在**单进程内**唤醒：多 worker/多实例部署需要 Redis pub/sub 或轮询存储，
+     否则在 A 实例批准的审批无法唤醒 B 实例上的等待协程。
+  4. 内置工具开关默认关（`AGENTMESH_BUILTIN_TOOLS`），打开后模型会看到这些工具。
+  5. 没有"一次性授权/批量授权"（每次调用都单独审批），§15 的 `risk` 分级也还是固定 `high`。
+
+- **相关文件**：`backend/app/auth/{approvals,gate}.py`、`backend/app/tools/builtin.py`、
+  `backend/app/runtime/tool/processor.py`、`backend/app/services/agent_service.py`、
+  `backend/app/api/routes/approvals.py`、`backend/scripts/demo_hitl.py`、
+  `backend/tests/test_{approval,hitl}.py`
 
 ### [主题 1 · RAG] 接进产品主链路：Agent 自主检索 + 知识库 API + 重排成本实测
 

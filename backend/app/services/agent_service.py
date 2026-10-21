@@ -18,6 +18,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.auth.approvals import DEFAULT_TIMEOUT_SECONDS as DEFAULT_APPROVAL_TIMEOUT
+from app.auth.approvals import ApprovalService
+from app.auth.gate import ApprovalGate
 from app.dao.entities import StoredEvent, Task, TaskStatus
 from app.dao.factory import DAOFactory
 from app.dao.repositories import EventStore, TaskRepository
@@ -38,6 +41,7 @@ from app.runtime.model.content import image_bytes_to_data_url
 from app.runtime.model.resolver import create_client, resolve_model
 from app.runtime.operator.base import Action, Operator
 from app.runtime.tool.registry import ToolManager
+from app.tools.builtin import build_builtin_tools
 
 DEFAULT_INSTRUCTIONS = "你是 AgentMesh 的智能助手，请根据用户目标逐步完成任务。"
 
@@ -252,6 +256,10 @@ class AgentService:
         instructions: str = DEFAULT_INSTRUCTIONS,
         image_provider_factory: Callable[[], ImageProvider] | None = None,
         knowledge_base: KnowledgeBase | None = None,
+        approval_service: ApprovalService | None = None,
+        enable_builtin_tools: bool = False,
+        approval_timeout: float | None = DEFAULT_APPROVAL_TIMEOUT,
+        builtin_workspace: Path | None = None,
     ) -> None:
         self.dao = dao_factory
         self._client_factory = client_factory
@@ -261,6 +269,12 @@ class AgentService:
         self._image_provider_factory = image_provider_factory or create_image_provider
         # 知识库（RAG）。默认 None = 不注册检索工具，行为与以前一致
         self.knowledge_base = knowledge_base
+        # HITL：给了审批服务才会挂审批门（否则高危工具一律拒绝，仍是安全默认）
+        self._approval_service = approval_service
+        self._enable_builtin_tools = enable_builtin_tools
+        self._approval_timeout = approval_timeout
+        # 内置工具的工作区（写文件只能落在这里）；None 用默认 backend/artifacts/workspace
+        self._builtin_workspace = builtin_workspace
         self._sessions: dict[str, AgentSession] = {}
 
     async def create_task(
@@ -375,10 +389,16 @@ class AgentService:
 
         知识库**有内容时**才注册 ``knowledge_search``：空库注册了只会让模型白跑一轮
         工具调用、拿到"未找到相关内容"，既慢又污染对话。
+
+        内置工具（含一个 ``requires_approval=True`` 的写文件工具）默认不注册，
+        由 ``enable_builtin_tools`` 打开——它们会改变 Agent 的行为面。
         """
         manager = ToolManager()
         if self.knowledge_base is not None and self.knowledge_base.has_documents:
             manager.add_tool(build_knowledge_search_tool(self.knowledge_base.retriever))
+        if self._enable_builtin_tools:
+            for tool in build_builtin_tools(self._builtin_workspace):
+                manager.add_tool(tool)
         return manager
 
     def _agent_instructions(self) -> str:
@@ -401,11 +421,31 @@ class AgentService:
                 event_stream=EventStreamProcessor(),
                 max_images_count=0,
             )
-        return Agent(
+        agent = Agent(
             instructions=self._agent_instructions(),
             model=model,
             client=client,
             tool_manager=self._build_tool_manager(),
             operator=self._operator_factory(),
             event_stream=EventStreamProcessor(),
+        )
+        self._attach_approval_gate(agent, task)
+        return agent
+
+    def _attach_approval_gate(self, agent: Agent, task: Task) -> None:
+        """给 Agent 的高危工具挂审批门（需在 Agent 构造之后）。
+
+        为什么在这里而不是构造函数里：审批门必须拿到**这个 Agent 自己的**
+        ``event_stream`` 与 ``controller``（要写事件、要切 APPROVAL_PENDING、
+        要把中止信号传给等待逻辑），而它们由 Agent 内部创建。
+        直接改 ``tool_processor.approval_gate`` 是唯一不需要把内部依赖再往上传的做法。
+        """
+        if self._approval_service is None:
+            return
+        agent.tool_processor.approval_gate = ApprovalGate(
+            approvals=self._approval_service,
+            event_stream=agent.event_stream,
+            controller=agent.controller,
+            task_id=task.id,
+            timeout_seconds=self._approval_timeout,
         )

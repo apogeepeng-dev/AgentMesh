@@ -62,6 +62,15 @@
 - 实测：混合检索 **231ms** vs 加 CPU 重排 **15567ms（67×）** → 重排默认关闭；
   后端测试 `422 → 450`
 
+**✅ 后续迭代 C 完成：生产级 HITL 闭环**（细节见 `ITERATIONS.md` 2026-10-21）：
+- 高危工具标记（`write_workspace_file`）+ `ApprovalGate` 注入 + **真挂起/真恢复**：
+  Agent 协程 `await` 决策，批准后从断点继续同一次工具调用
+- 拒绝只拦该工具（模型收错误改道），不把任务判失败；超时按拒绝处理；
+  等待与 `abort_event` 竞速，点"停止"也能收敛
+- 审计：`approval_required` / `approval_decided` durable 事件 + `decided_by` / 延迟 / 拒绝原因
+- 前端审批面板改为轮询并显示参数摘要（否则 Agent 挂起后看不到请求）
+- 后端测试 `450 → 469`
+
 **后续可选增强**（非必须，作为迭代方向）：
 - 流式收尾：`assistant_streaming_tool_call` 默认关（同 tarko）；`first_content_ms` 未进 Trace 聚合
 - 主题 2 上下文窗口与 Token 预算管理 / 主题 3 生产级 HITL / 主题 4 多智能体编排接入产品主链路
