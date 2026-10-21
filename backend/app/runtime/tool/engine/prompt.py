@@ -1,4 +1,6 @@
-"""Prompt Engineering 工具调用引擎：把工具 schema 写进 system prompt，让模型输出 JSON。"""
+"""Prompt Engineering 工具调用引擎：把工具 schema 写进 system prompt，让模型输出 JSON。
+有些模型只支持纯文本，不支持function calling
+"""
 
 from __future__ import annotations
 

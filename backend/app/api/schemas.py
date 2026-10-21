@@ -1,4 +1,5 @@
-"""API 请求/响应 schema（Pydantic）。"""
+"""API 请求/响应 schema（Pydantic） 定义出入参
+"""
 
 from __future__ import annotations
 

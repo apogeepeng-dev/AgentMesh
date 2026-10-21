@@ -39,6 +39,15 @@ from app.runtime.event.bus import EventStreamProcessor
 from app.runtime.event.events import EventType
 from app.runtime.tool.engine.base import ParsedModelResponse, ToolCallEngine
 
+"""
+调用 runtime/tool/engine 解析--> 收敛成 ParsedModelResponse，事件流广播给前端打字机渲染。
+
+它把 AsyncIterator[chunk] 适配成 Agent 需要的两样东西：
+一个收敛后的 ParsedModelResponse（给 run() 判断下一步）
+一串事件（给事件流广播）
+chunk 的形状是供应商定的，Agent 不该知道 —— Adapter 负责翻译
+
+"""
 
 def _ms(seconds: float) -> float:
     """秒 → 毫秒，并**在源头取整**。

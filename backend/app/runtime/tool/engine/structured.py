@@ -1,4 +1,7 @@
-"""Structured Output 工具调用引擎：response_format=json_object，强制模型输出结构化 JSON。"""
+"""Structured Output 工具调用引擎：response_format=json_object，强制模型输出结构化 JSON。
+有些模型支持 JSON Mode，但不支持 Function Calling
+用 JSON Schema 约束输出，自己解析成工具调用
+"""
 
 from __future__ import annotations
 

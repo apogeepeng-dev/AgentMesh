@@ -1,5 +1,9 @@
 """SQLite 持久化 DAO（Task/Session/EventStore 的真实落盘实现）。
 
+后端 DAO 层持久化实现：用标准库 sqlite3 把 Task、Session、EventStore 三类数据真正落到 
+SQLite 数据库文件里。它和内存版 DAO 提供同样的接口，上层业务代码不需要关心底层是内存还是 SQLite，
+只要替换 DAOFactory 即可切换持久化方式
+
 设计：
 - 用标准库 ``sqlite3`` 封装 async 接口（``asyncio.to_thread``），零新增依赖；
 - 每个操作独立短连接 + WAL + busy_timeout，避免跨线程连接状态问题；
@@ -14,10 +18,12 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+# 它 import 了 entities.py 中的实体，将数据库的 dict 转换回 Task、Session 等实体
 from app.dao.entities import Session, StoredEvent, Task, TaskStatus
 from app.dao.factory import DAOFactory
 from app.dao.repositories import EventStore, SessionRepository, TaskRepository
 
+# 建表
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
     id         TEXT PRIMARY KEY,
@@ -36,21 +42,21 @@ CREATE TABLE IF NOT EXISTS events (
     id        TEXT NOT NULL,
     task_id   TEXT NOT NULL,
     type      TEXT NOT NULL,
-    data      TEXT NOT NULL,
+    data      TEXT NOT NULL,   -- JSON 序列化的字典（SQL 注释用 --，不是 //）
     seq       INTEGER NOT NULL,
     timestamp REAL NOT NULL,
     PRIMARY KEY (task_id, seq)
 );
 """
 
-
+# 轻量级异步 SQLite 封装：每个操作开一个短连接，放进线程池执行
 class _Sqlite:
     """轻量 async 封装：每个操作一个短连接。"""
-
+    # 数据库路径
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-
+    # 创建SQLite连接
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
@@ -67,6 +73,8 @@ class _Sqlite:
         finally:
             conn.close()
 
+    """异步执行写操作，例如 INSERT、UPDATE。内部用 asyncio.to_thread 
+    调同步 SQLite，执行后 commit，最后关闭连接。"""
     async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
         def _run() -> None:
             conn = self._connect()
@@ -77,7 +85,7 @@ class _Sqlite:
                 conn.close()
 
         await asyncio.to_thread(_run)
-
+    # 异步查询单行
     async def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         def _run() -> dict[str, Any] | None:
             conn = self._connect()
@@ -88,7 +96,25 @@ class _Sqlite:
                 conn.close()
 
         return await asyncio.to_thread(_run)
-
+    # 异步查询多行
+    '''
+    因为 sqlite3 是同步阻塞库，如果直接在协程里写：
+    conn.execute(sql, params).fetchall()
+    会卡住整个事件循环，导致其他协程无法运行。
+    所以这里用 asyncio.to_thread 把它丢到线程池执行
+    async def:这表示它是一个协程函数。调用它不会立刻执行，
+    而是返回一个协程对象，需要 await 才会真正运行
+    self._connect()：创建一个新的 SQLite 连接。
+    同步函数 _run
+        设置 row_factory = sqlite3.Row；
+        开启 WAL；
+        设置 busy_timeout=5000。
+        conn.execute(sql, params)：执行查询，使用参数化 SQL，防止注入。
+        .fetchall()：取出所有结果行。
+        [dict(r) for r in ...]：把每一行 sqlite3.Row 转成普通 dict。
+        finally: conn.close()：无论查询成功还是抛异常，都关闭连接。
+    这里每个操作都使用独立短连接，避免跨线程复用连接带来的状态问题
+    '''
     async def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         def _run() -> list[dict[str, Any]]:
             conn = self._connect()
@@ -96,10 +122,11 @@ class _Sqlite:
                 return [dict(r) for r in conn.execute(sql, params).fetchall()]
             finally:
                 conn.close()
-
+# asyncio.to_thread把 _run 提交到默认线程池执行，并返回一个可等待对象。
+# 先把 _run 放到线程池里执行，等它执行完后再返回结果。这样就不会阻塞事件循环。
         return await asyncio.to_thread(_run)
 
-
+# 实现 TaskRepository 接口，负责任务表的读写
 class SqliteTaskRepository(TaskRepository):
     def __init__(self, db: _Sqlite) -> None:
         self._db = db

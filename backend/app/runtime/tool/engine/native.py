@@ -30,7 +30,9 @@ class NativeToolCallEngine(ToolCallEngine):
         self, messages: list[dict[str, Any]], tools: list[Tool], params: dict[str, Any]
     ) -> dict[str, Any]:
         return {**params, "messages": messages, "tools": [tool_schema(t) for t in tools]}
+    # 将 tools 从 Tool 对象转换为符合 schema 的字典, OpenAI API 要的是 JSON Schema 格式的工具描述
 
+    # 逐 chunk 处理 SSE 流，累积内容、推理内容和工具调用
     def process_stream_chunk(self, chunk: dict[str, Any], state: StreamState) -> StreamChunk:
         choice = chunk.get("choices", [{}])[0] if chunk.get("choices") else {}
         delta = choice.get("delta") or {}
@@ -74,7 +76,7 @@ class NativeToolCallEngine(ToolCallEngine):
             tool_calls=[tc for tc in state.tool_calls if tc.name],
             finish_reason=state.finish_reason,
         )
-
+    # 处理非流式响应
     def parse_model_response(self, response: dict[str, Any]) -> ParsedModelResponse:
         choice = response.get("choices", [{}])[0] if response.get("choices") else {}
         message = choice.get("message") or {}
@@ -94,7 +96,7 @@ class NativeToolCallEngine(ToolCallEngine):
             tool_calls=[tc for tc in tool_calls if tc.name],
             finish_reason=choice.get("finish_reason"),
         )
-
+    # 把解析后的模型响应重新序列化成历史消息，用于下一轮对话
     def build_historical_assistant_message(self, parsed: ParsedModelResponse) -> dict[str, Any]:
         msg: dict[str, Any] = {"role": "assistant", "content": parsed.content or None}
         if parsed.tool_calls:
@@ -110,7 +112,7 @@ class NativeToolCallEngine(ToolCallEngine):
                 for tc in parsed.tool_calls
             ]
         return msg
-
+    # 把工具执行结果序列化成 OpenAI 协议要求的 role: "tool" 消息,每个消息都要带tool_call_id
     def build_historical_tool_result_messages(
         self, tool_results: list[ToolResult]
     ) -> list[dict[str, Any]]:

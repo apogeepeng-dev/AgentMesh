@@ -14,14 +14,14 @@ from app.runtime.event.events import BaseEvent, EventType
 # 实时流事件：subscribe_to_streaming_events 只收到这些（通常不持久化）
 _STREAMING_EVENT_TYPES = frozenset(
     {
-        EventType.ASSISTANT_STREAMING_MESSAGE,
-        EventType.ASSISTANT_STREAMING_THINKING_MESSAGE,
-        EventType.ASSISTANT_STREAMING_TOOL_CALL,
-        EventType.FINAL_ANSWER_STREAMING,
+        EventType.ASSISTANT_STREAMING_MESSAGE,              # 文本 token
+        EventType.ASSISTANT_STREAMING_THINKING_MESSAGE,     # 思考过程 token
+        EventType.ASSISTANT_STREAMING_TOOL_CALL,            # 工具调用参数流式生成
+        EventType.FINAL_ANSWER_STREAMING,                   # 最终答案流式
     }
 )
 
-Listener = Callable[[BaseEvent], None]
+Listener = Callable[[BaseEvent], None]  #接收一个 BaseEvent、返回 None 的可调用对象
 Unsubscribe = Callable[[], None]
 
 
@@ -46,13 +46,17 @@ class EventStreamProcessor:
     - 全局订阅 ``subscribe``：收到所有事件
     - 类型订阅 ``subscribe_to_types``：只收到指定类型
     - 流式订阅 ``subscribe_to_streaming_events``：只收到 streaming 事件
+    为什么要分三个桶，而不是一个桶让听众自己过滤？ 性能和隔离。streaming 
+    事件是 token 级别的高频流（一次回答可能几百条），持久化/记忆构建完全不想
+    收到它们；反过来前端推流也不想收到大量非流式的状态事件。分桶让过滤发生在发布端
+    （一次 dict.get 判断），而不是让每个听众自己做 if 判断。
     """
 
     def __init__(self) -> None:
-        self._events: list[BaseEvent] = []
-        self._listeners: list[Listener] = []
-        self._type_listeners: dict[EventType, list[Listener]] = {}
-        self._streaming_listeners: list[Listener] = []
+        self._events: list[BaseEvent] = []                          # 公告板：全部历史，有序
+        self._listeners: list[Listener] = []                        # 桶1：全局听众，要所有事件
+        self._type_listeners: dict[EventType, list[Listener]] = {}  # 桶2：按类型分频率的听众
+        self._streaming_listeners: list[Listener] = []              # 桶3：只要实时流 token 的听众
         self._disposed = False
 
     # ---- 写入 ----
@@ -96,10 +100,10 @@ class EventStreamProcessor:
     def subscribe(self, listener: Listener) -> Unsubscribe:
         """订阅全部事件，返回退订函数。"""
         self._listeners.append(listener)
-        return _make_unsubscribe(self._listeners, listener)
+        return _make_unsubscribe(self._listeners, listener)  #返回退订能力
 
     def subscribe_to_types(
-        self, event_types: list[EventType] | tuple[EventType, ...], listener: Listener
+        self, event_types: list[EventType] | tuple[EventType, ...], listener: Listener 
     ) -> Unsubscribe:
         """订阅指定类型的事件，返回退订函数。"""
         buckets: list[list[Listener]] = []

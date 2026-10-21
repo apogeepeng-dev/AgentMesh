@@ -11,6 +11,8 @@ from abc import ABC, abstractmethod
 from app.dao.entities import Session, StoredEvent, Task, TaskStatus
 
 
+# 它依赖 entities.py 来明确方法的参数和返回值类型
+# 仓储抽象
 class TaskRepository(ABC):
     """任务仓储。"""
 
@@ -67,7 +69,7 @@ class EventStore(ABC):
     async def latest_seq(self, task_id: str) -> int:
         """返回某 task 当前最大 seq（无事件时为 0）。"""
 
-
+# 内存实现
 class InMemoryTaskRepository(TaskRepository):
     def __init__(self) -> None:
         self._tasks: dict[str, Task] = {}
