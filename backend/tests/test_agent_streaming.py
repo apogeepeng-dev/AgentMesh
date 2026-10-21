@@ -252,7 +252,12 @@ def _click_chunks() -> list[dict[str, Any]]:
 
 
 async def test_abort_from_event_subscriber_stops_the_loop() -> None:
-    """模拟用户在流式输出中途点「停止」：循环下一轮开头即退出，不再调模型。"""
+    """模拟用户在流式输出中途点「停止」。
+
+    契约（B 迭代后变严）：中止发生在 ``_think`` 期间时，**连本轮的动作都不执行**——
+    模型输出可能只是半截，拿它去点按钮/调接口意味着副作用无法撤销。
+    所以这里的断言是"没有 action_start、没有第二轮模型调用、没有 final_answer"。
+    """
     client = StreamingMockClient([_click_chunks(), _finished_chunks("不应发生")])
     agent = _build_agent(client)
 
@@ -264,13 +269,13 @@ async def test_abort_from_event_subscriber_stops_the_loop() -> None:
 
     await agent.run("go-click")
 
-    # 第一轮的动作照常执行
     starts = [
         e.data["name"]
         for e in agent.event_stream.get_events_by_type(EventType.ASSISTANT_THINKING_MESSAGE)
         if e.data.get("phase") == "action_start"
     ]
-    assert starts == ["click"]
+    assert starts == []  # 不再执行半截输出对应的动作
+    assert agent.operator.actions == []
     # 中止后：没有再调模型、没有 final_answer、状态停在 ABORTED
     assert len(client.requests) == 1
     assert agent.event_stream.get_events_by_type(EventType.FINAL_ANSWER) == []

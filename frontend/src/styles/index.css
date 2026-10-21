@@ -185,6 +185,16 @@ body {
   font-weight: 600;
 }
 
+/* 停止按钮：危险操作，视觉上与"发送"区分；禁用时弱化 */
+.btn-stop {
+  background: var(--error);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .trace {
   flex: 1;
   overflow-y: auto;

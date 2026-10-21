@@ -32,6 +32,7 @@ class ToolProcessor:
         on_after: OnAfter | None = None,
         on_error: OnAfter | None = None,
         approval_gate: Callable[[str], Awaitable[bool]] | None = None,
+        should_abort: Callable[[], bool] | None = None,
     ) -> None:
         self.tool_manager = tool_manager
         self.event_stream = event_stream
@@ -41,10 +42,16 @@ class ToolProcessor:
         self.on_error = on_error
         # 高危工具审批门：返回 True 表示"已批准可执行"（未配置则默认拒绝高危工具）
         self.approval_gate = approval_gate
+        # 中止检查：一批工具调用里，用户点"停止"后不应继续执行剩下的副作用操作
+        self.should_abort = should_abort
 
     async def process_tool_calls(self, tool_calls: list[ToolCall]) -> list[ToolResult]:
         results: list[ToolResult] = []
         for call in tool_calls:
+            # 中止检查在**每个工具之前**：已批准但未执行的工具要能被打断，
+            # 否则"停止"对一批 tool_calls 只会在整批跑完后才生效。
+            if self.should_abort is not None and self.should_abort():
+                break
             self.event_stream.create_event(
                 EventType.TOOL_CALL,
                 {"id": call.id, "name": call.name, "arguments": call.arguments},

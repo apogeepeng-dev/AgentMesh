@@ -11,7 +11,7 @@ import uuid
 from typing import Any
 
 from app.runtime.action.parser import parse_action
-from app.runtime.core.execution_controller import ExecutionController
+from app.runtime.core.execution_controller import AgentStatus, ExecutionController
 from app.runtime.core.runner.stream_adapter import StreamAdapter, StreamResult
 from app.runtime.event.bus import EventStreamProcessor
 from app.runtime.event.events import EventType
@@ -55,7 +55,10 @@ class Agent:
         self.engine: ToolCallEngine = create_tool_call_engine(engine_type)
         self.controller = ExecutionController()
         self.message_history = MessageHistory(event_stream, max_images_count=max_images_count)
-        self.tool_processor = ToolProcessor(self.tool_manager, self.event_stream)
+        # 工具执行同样要能被打断：把"是否已中止"注入 ToolProcessor
+        self.tool_processor = ToolProcessor(
+            self.tool_manager, self.event_stream, should_abort=self.controller.should_abort
+        )
         self.stream_adapter = StreamAdapter(
             event_stream,
             # 客户端自己声明是否真流式：决定 TTFT 数字的口径是否可信
@@ -79,6 +82,10 @@ class Agent:
                     EventType.ENVIRONMENT_INPUT, self._observation_data(observation)
                 )
                 parsed = await self._think()
+                # 思考期间被中止（例如用户在流式输出中途点"停止"）：不要再行动。
+                # 否则会拿半截模型输出去执行工具/动作，而副作用无法撤销。
+                if self.controller.is_aborted:
+                    break
                 if parsed.tool_calls:
                     await self._act_on_tools(parsed.tool_calls)
                     continue
@@ -118,6 +125,20 @@ class Agent:
             self.event_stream.create_event(EventType.AGENT_RUN_END)
         return final_answer
 
+    # ---- 控制面 ----
+    def abort(self) -> bool:
+        """请求中止本次执行，返回是否真的改变了状态。
+
+        供上层（API / AgentSession）调用；中止在下一个检查点生效：
+        流式循环的每个 chunk 之间、每个工具调用之前、每轮循环开头。
+        """
+        return self.controller.abort()
+
+    @property
+    def status(self) -> AgentStatus:
+        """当前执行状态。"""
+        return self.controller.status
+
     # ---- 私有 ----
     async def _think(self) -> ParsedModelResponse:
         """调模型：默认走流式（StreamAdapter 收敛响应 + 广播增量事件）。"""
@@ -131,7 +152,11 @@ class Agent:
         message_id = uuid.uuid4().hex
         if self.stream:
             result = await self.stream_adapter.consume(
-                self.client.stream_chat(request), self.engine, message_id
+                self.client.stream_chat(request),
+                self.engine,
+                message_id,
+                # chunk 级中止检查：让"停止"在流式输出中途就能生效
+                should_abort=self.controller.should_abort,
             )
         else:
             response = await self.client.chat(request)

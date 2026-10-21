@@ -95,6 +95,20 @@ class AgentSession:
         """在事件循环中后台启动运行（非阻塞）。"""
         asyncio.create_task(self._run())
 
+    def abort(self) -> bool:
+        """请求中止本次运行，返回是否真的改变了状态。
+
+        先在事件流里留一条 ``SYSTEM`` 审计事件（durable，可回放），再置中止——
+        这样"谁在什么时候停了任务"在 Trace 里查得到，而不是只体现在最终状态上。
+        """
+        was_running = self.agent.controller.is_running
+        if was_running:
+            self.agent.event_stream.create_event(
+                EventType.SYSTEM,
+                {"event": "stop_requested", "reason": "user", "task_id": self.task.id},
+            )
+        return self.agent.abort()
+
     async def _run(self) -> None:
         # 同步事件回调 → 异步队列（订阅回调是同步的，持久化/推流是异步的）
         unsubscribe = self.agent.event_stream.subscribe(self._enqueue)
@@ -122,6 +136,9 @@ class AgentSession:
 
     async def _fallback_generate_if_needed(self) -> bool:
         """图像意图但未生成图时的兜底：直接用 goal 当 prompt 生成，并推送截图事件。"""
+        # 用户已点"停止"时不能兜底出图——那等于无视停止指令，还白花一次生成成本
+        if self.agent.controller.is_aborted:
+            return False
         if not is_image_goal(self.task.goal):
             return False
         operator = self.agent.operator
@@ -266,6 +283,24 @@ class AgentService:
         if session is None:
             raise KeyError(f"任务尚未运行: {task_id}")
         return session.queue
+
+    async def stop_task(self, task_id: str) -> tuple[Task, bool]:
+        """请求停止一个正在运行的任务，返回 ``(任务, 是否真的中止)``。
+
+        三种情况分开处理，避免把已完成的任务误改成 aborted：
+
+        - 任务不存在 → ``KeyError``（路由映射 404）
+        - 任务存在但从未运行 / 已结束 → 返回 ``(task, False)``，状态不变
+        - 正在运行 → 置中止信号，返回 ``(task, True)``；最终状态由后台
+          ``AgentSession._run`` 的收尾逻辑落库（它会写 ABORTED）
+        """
+        task = await self.dao.task_repository().get(task_id)
+        if task is None:
+            raise KeyError(f"任务不存在: {task_id}")
+        session = self._sessions.get(task_id)
+        if session is None:
+            return task, False
+        return task, session.abort()
 
     # 会话记忆回灌的事件类型白名单：只进文本消息类事件。
     # 跳过 screenshot 类 ENVIRONMENT_INPUT——纯文本模型收到 image_url 消息会 400。

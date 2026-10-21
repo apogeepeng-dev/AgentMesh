@@ -78,6 +78,8 @@ class StreamResult:
     streamed: bool = False
     #: 流式事件是否真的发出去过（``stream=False`` 或整段空响应时为 False）
     emitted_stream_events: bool = False
+    #: 是否因中止信号而提前结束（此时 ``parsed`` 是**已到达部分**的收敛结果）
+    aborted: bool = False
     metrics: dict[str, Any] = field(default_factory=dict)
 
 
@@ -100,9 +102,18 @@ class StreamAdapter:
         self._clock = clock
 
     async def consume(
-        self, chunks: AsyncIterator[dict[str, Any]], engine: ToolCallEngine, message_id: str
+        self,
+        chunks: AsyncIterator[dict[str, Any]],
+        engine: ToolCallEngine,
+        message_id: str,
+        should_abort: Callable[[], bool] | None = None,
     ) -> StreamResult:
-        """消费 chunk 流，广播流式事件，返回收敛后的响应与指标。"""
+        """消费 chunk 流，广播流式事件，返回收敛后的响应与指标。
+
+        ``should_abort`` 提供 **chunk 级**的中止检查：用户点"停止"后不必等整段
+        回答生成完，下一个 chunk 到达时就会跳出循环；已生成的部分仍会收敛，
+        便于调用方记录"被截断在哪里"。
+        """
         state = engine.init_stream_state()
         started_at = self._clock()
         first_chunk_at: float | None = None
@@ -110,10 +121,14 @@ class StreamAdapter:
         usage: dict[str, Any] | None = None
         chunk_count = 0
         emitted = False
+        aborted = False
         thinking_started_at: float | None = None
         thinking_finalized = False
 
         async for chunk in chunks:
+            if should_abort is not None and should_abort():
+                aborted = True
+                break
             chunk_count += 1
             now = self._clock()
             if first_chunk_at is None:
@@ -204,6 +219,7 @@ class StreamAdapter:
             chunk_count=chunk_count,
             streamed=self.real_stream,
             emitted_stream_events=emitted,
+            aborted=aborted,
         )
 
     @staticmethod

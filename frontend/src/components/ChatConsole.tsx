@@ -4,9 +4,13 @@ import type { Message } from '../lib/sse'
 interface Props {
   messages: Message[]
   onSend: (goal: string) => void | Promise<void>
+  /** 请求停止当前运行的任务；仅 running 时可用 */
+  onStop?: () => void | Promise<void>
+  /** 是否有任务正在运行 */
+  running?: boolean
 }
 
-export default function ChatConsole({ messages, onSend }: Props) {
+export default function ChatConsole({ messages, onSend, onStop, running }: Props) {
   const [input, setInput] = useState('')
 
   function submit() {
@@ -58,9 +62,14 @@ export default function ChatConsole({ messages, onSend }: Props) {
             if (e.key === 'Enter') submit()
           }}
         />
-        <button className="btn" onClick={submit}>
+        <button className="btn" onClick={submit} disabled={running}>
           发送
         </button>
+        {onStop && (
+          <button className="btn btn-stop" onClick={() => void onStop()} disabled={!running}>
+            停止
+          </button>
+        )}
       </div>
     </>
   )

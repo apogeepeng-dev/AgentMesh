@@ -38,6 +38,18 @@ export async function runTask(taskId: string): Promise<void> {
   if (!res.ok) throw new Error(`启动任务失败：${res.status}`)
 }
 
+/**
+ * 请求停止任务（幂等）。
+ *
+ * 后端立即返回 202，中止在下一个检查点生效；最终状态由后台会话落库为 aborted，
+ * 事件流随之收到 `[DONE]`，因此调用方不需要额外轮询。
+ */
+export async function stopTask(taskId: string): Promise<Task> {
+  const res = await fetch(`/api/tasks/${taskId}/stop`, { method: 'POST' })
+  if (!res.ok) throw new Error(`停止任务失败：${res.status}`)
+  return res.json()
+}
+
 export interface Trace {
   task_id: string
   latency_ms: number | null

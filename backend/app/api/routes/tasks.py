@@ -58,6 +58,26 @@ async def run_task(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.post("/{task_id}/stop", response_model=Task, status_code=202)
+async def stop_task(
+    task_id: str,
+    service: Annotated[AgentService, Depends(get_agent_service)],
+) -> Task:
+    """请求停止任务（幂等）。
+
+    立即返回 202，不等 Agent 真正结束：中止在下一个检查点生效
+    （流式 chunk 之间 / 每个工具调用之前 / 每轮循环开头），
+    之后由后台会话把最终状态落库为 ``aborted``。
+
+    对此前已完成/失败/从未运行的任务调用本接口**不会**改写其状态。
+    """
+    try:
+        task, _aborted = await service.stop_task(task_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return task
+
+
 @router.get("/{task_id}/stream")
 async def stream_task(
     task_id: str,

@@ -3,7 +3,7 @@ import ChatConsole from './components/ChatConsole'
 import TracePanel from './components/TracePanel'
 import TraceSummary from './components/TraceSummary'
 import ApprovalPanel from './components/ApprovalPanel'
-import { createSession, createTask, replayEvents, runTask, streamEvents } from './api'
+import { createSession, createTask, replayEvents, runTask, stopTask, streamEvents } from './api'
 import type { Message, TraceEvent } from './lib/sse'
 import {
   initialChatState,
@@ -26,6 +26,8 @@ export default function App() {
   const [taskId, setTaskId] = useState<string | null>(null)
   const [done, setDone] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(loadSessionId)
+  /** 是否有任务正在运行（决定"停止"按钮可用性） */
+  const [running, setRunning] = useState(false)
 
   const messages: Message[] = chat.messages
 
@@ -34,6 +36,7 @@ export default function App() {
       setChat((prev) => ({ messages: [...prev.messages, { role: 'user', content: goal }] }))
       setEvents([])
       setDone(false)
+      setRunning(true)
       try {
         // 首条消息时才创建会话；后续消息复用同一 session_id
         let sid = sessionId
@@ -76,10 +79,27 @@ export default function App() {
           messages: [...prev.messages, { role: 'assistant', content: `错误：${String(err)}` }],
         }))
         setDone(true)
+      } finally {
+        setRunning(false)
       }
     },
     [sessionId],
   )
+
+  /** 请求停止当前任务。中止在下一个检查点生效，事件流随后收到 [DONE]。 */
+  const handleStop = useCallback(async () => {
+    if (!taskId || !running) return
+    setChat((prev) => ({
+      messages: [...prev.messages, { role: 'status', content: '⏹ 已请求停止，正在中止…' }],
+    }))
+    try {
+      await stopTask(taskId)
+    } catch (err) {
+      setChat((prev) => ({
+        messages: [...prev.messages, { role: 'status', content: `停止失败：${String(err)}` }],
+      }))
+    }
+  }, [taskId, running])
 
   /** 开启新会话：清空本地状态与 localStorage，下一条消息触发新 session 创建。 */
   const handleNewSession = useCallback(() => {
@@ -106,7 +126,12 @@ export default function App() {
       </header>
       <div className="body">
         <div className="panel">
-          <ChatConsole messages={messages} onSend={handleSend} />
+          <ChatConsole
+            messages={messages}
+            onSend={handleSend}
+            onStop={handleStop}
+            running={running}
+          />
         </div>
         <div className="panel">
           <TracePanel events={events} />
