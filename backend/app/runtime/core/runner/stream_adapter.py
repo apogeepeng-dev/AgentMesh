@@ -83,6 +83,22 @@ class StreamResult:
     metrics: dict[str, Any] = field(default_factory=dict)
 
 
+class StreamInterrupted(RuntimeError):
+    """流式调用中途失败，且携带"已经吐出去多少"的信息。
+
+    **为什么需要这个异常**（G 迭代）：重试是分层判断的——
+    如果失败发生在**已经向前端吐出正文之后**，重试会造成内容重复
+    （用户看到同一段话两遍），所以必须在异常里带上"是否已输出"。
+    直接抛原始异常的话，上层只能猜。
+    """
+
+    def __init__(self, original: BaseException, *, emitted: bool, chunk_count: int) -> None:
+        super().__init__(str(original) or original.__class__.__name__)
+        self.original = original
+        self.emitted = emitted
+        self.chunk_count = chunk_count
+
+
 class StreamAdapter:
     """把 chunk 流收敛成「一个响应 + 一串事件」。"""
 
@@ -125,72 +141,76 @@ class StreamAdapter:
         thinking_started_at: float | None = None
         thinking_finalized = False
 
-        async for chunk in chunks:
-            if should_abort is not None and should_abort():
-                aborted = True
-                break
-            chunk_count += 1
-            now = self._clock()
-            if first_chunk_at is None:
-                first_chunk_at = now
-            if chunk.get("usage"):
-                usage = chunk["usage"]  # 流式下 usage 只在最后一个 chunk
+        try:
+            async for chunk in chunks:
+                if should_abort is not None and should_abort():
+                    aborted = True
+                    break
+                chunk_count += 1
+                now = self._clock()
+                if first_chunk_at is None:
+                    first_chunk_at = now
+                if chunk.get("usage"):
+                    usage = chunk["usage"]  # 流式下 usage 只在最后一个 chunk
 
-            delta = engine.process_stream_chunk(chunk, state)
-            complete = bool(state.finish_reason)
+                delta = engine.process_stream_chunk(chunk, state)
+                complete = bool(state.finish_reason)
 
-            if delta.reasoning_delta:
-                if thinking_started_at is None:
-                    thinking_started_at = now
-                self.event_stream.create_event(
-                    EventType.ASSISTANT_STREAMING_THINKING_MESSAGE,
-                    {
-                        "content": delta.reasoning_delta,
-                        "is_complete": complete,
-                        "message_id": message_id,
-                    },
-                )
-                emitted = True
-            elif thinking_started_at is not None and not thinking_finalized:
-                # 思考内容已结束：用非流式事件落定完整思考文本 + 耗时（对齐 tarko）
-                thinking_finalized = True
-                self.event_stream.create_event(
-                    EventType.ASSISTANT_THINKING_MESSAGE,
-                    {
-                        "phase": "reasoning",
-                        "content": state.reasoning_content,
-                        "is_complete": True,
-                        "message_id": message_id,
-                        "thinking_duration_ms": _ms(now - thinking_started_at),
-                    },
-                )
-
-            if delta.content_delta:
-                if first_content_at is None:
-                    first_content_at = now
-                self.event_stream.create_event(
-                    EventType.ASSISTANT_STREAMING_MESSAGE,
-                    {
-                        "content": delta.content_delta,
-                        "is_complete": complete,
-                        "message_id": message_id,
-                    },
-                )
-                emitted = True
-
-            if self.enable_streaming_tool_call_events:
-                for arg_delta in delta.argument_deltas:
+                if delta.reasoning_delta:
+                    if thinking_started_at is None:
+                        thinking_started_at = now
                     self.event_stream.create_event(
-                        EventType.ASSISTANT_STREAMING_TOOL_CALL,
+                        EventType.ASSISTANT_STREAMING_THINKING_MESSAGE,
                         {
-                            "tool_call_id": arg_delta.tool_call_id,
-                            "tool_name": self._tool_name_at(state, arg_delta.index),
-                            "arguments": arg_delta.arguments_delta,
+                            "content": delta.reasoning_delta,
                             "is_complete": complete,
                             "message_id": message_id,
                         },
                     )
                     emitted = True
+                elif thinking_started_at is not None and not thinking_finalized:
+                    # 思考内容已结束：用非流式事件落定完整思考文本 + 耗时（对齐 tarko）
+                    thinking_finalized = True
+                    self.event_stream.create_event(
+                        EventType.ASSISTANT_THINKING_MESSAGE,
+                        {
+                            "phase": "reasoning",
+                            "content": state.reasoning_content,
+                            "is_complete": True,
+                            "message_id": message_id,
+                            "thinking_duration_ms": _ms(now - thinking_started_at),
+                        },
+                    )
+
+                if delta.content_delta:
+                    if first_content_at is None:
+                        first_content_at = now
+                    self.event_stream.create_event(
+                        EventType.ASSISTANT_STREAMING_MESSAGE,
+                        {
+                            "content": delta.content_delta,
+                            "is_complete": complete,
+                            "message_id": message_id,
+                        },
+                    )
+                    emitted = True
+
+                if self.enable_streaming_tool_call_events:
+                    for arg_delta in delta.argument_deltas:
+                        self.event_stream.create_event(
+                            EventType.ASSISTANT_STREAMING_TOOL_CALL,
+                            {
+                                "tool_call_id": arg_delta.tool_call_id,
+                                "tool_name": self._tool_name_at(state, arg_delta.index),
+                                "arguments": arg_delta.arguments_delta,
+                                "is_complete": complete,
+                                "message_id": message_id,
+                            },
+                        )
+                        emitted = True
+        except Exception as exc:
+            # 携带"是否已输出"向上抛，交给 ErrorHandler 决定能不能重试
+            raise StreamInterrupted(exc, emitted=emitted, chunk_count=chunk_count) from exc
 
         # 思考内容一路流到结束（末尾没有"无思考"的 chunk 触发落定）时补发
         if thinking_started_at is not None and not thinking_finalized:

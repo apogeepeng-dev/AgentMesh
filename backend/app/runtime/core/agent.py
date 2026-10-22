@@ -7,12 +7,19 @@
 
 from __future__ import annotations
 
+import functools
 import uuid
 from typing import Any
 
 from app.runtime.action.parser import parse_action
+from app.runtime.core.error_handler import ErrorHandler
 from app.runtime.core.execution_controller import AgentStatus, ExecutionController
-from app.runtime.core.runner.stream_adapter import StreamAdapter, StreamResult
+from app.runtime.core.hooks import AgentHooks, call_hook
+from app.runtime.core.runner.stream_adapter import (
+    StreamAdapter,
+    StreamInterrupted,
+    StreamResult,
+)
 from app.runtime.event.bus import EventStreamProcessor
 from app.runtime.event.events import EventType
 from app.runtime.memory.message_history import MessageHistory
@@ -42,6 +49,8 @@ class Agent:
         max_images_count: int = 5,
         stream: bool = True,
         enable_streaming_tool_call_events: bool = False,
+        error_handler: ErrorHandler | None = None,
+        hooks: AgentHooks | None = None,
     ) -> None:
         self.instructions = instructions
         self.model = model
@@ -55,6 +64,12 @@ class Agent:
         self.engine: ToolCallEngine = create_tool_call_engine(engine_type)
         self.controller = ExecutionController()
         self.message_history = MessageHistory(event_stream, max_images_count=max_images_count)
+        # 错误分类 + 重试预算 + 熔断（G 迭代）。默认策略即生效，调用方不必配置
+        self.error_handler = error_handler or ErrorHandler()
+        self.hooks = hooks
+        # 重试要留痕：否则"这个任务多花了 2 次请求"事后无法解释
+        if self.error_handler.on_retry is None:
+            self.error_handler.on_retry = self._emit_retry
         # 工具执行同样要能被打断：把"是否已中止"注入 ToolProcessor
         self.tool_processor = ToolProcessor(
             self.tool_manager, self.event_stream, should_abort=self.controller.should_abort
@@ -69,8 +84,16 @@ class Agent:
     async def run(self, user_message: str) -> str:
         """执行一次完整循环，返回最终回答。"""
         self.controller.start()
+        # 每次运行重置重试预算（熔断器状态跨任务保留）
+        self.error_handler.reset()
         self.event_stream.create_event(EventType.AGENT_RUN_START)
         self.event_stream.create_event(EventType.USER_MESSAGE, {"content": user_message})
+        await call_hook(
+            self.hooks.on_run_start if self.hooks else None,
+            user_message,
+            hooks=self.hooks,
+            name="on_run_start",
+        )
 
         final_answer = ""
         try:
@@ -82,6 +105,12 @@ class Agent:
                     EventType.ENVIRONMENT_INPUT, self._observation_data(observation)
                 )
                 parsed = await self._think()
+                await call_hook(
+                    self.hooks.on_think if self.hooks else None,
+                    parsed,
+                    hooks=self.hooks,
+                    name="on_think",
+                )
                 # 思考期间被中止（例如用户在流式输出中途点"停止"）：不要再行动。
                 # 否则会拿半截模型输出去执行工具/动作，而副作用无法撤销。
                 if self.controller.is_aborted:
@@ -104,23 +133,78 @@ class Agent:
                     EventType.ASSISTANT_THINKING_MESSAGE,
                     {"phase": "action_start", "name": action.type, "arguments": action.inputs},
                 )
+                await call_hook(
+                    self.hooks.before_action if self.hooks else None,
+                    action,
+                    hooks=self.hooks,
+                    name="before_action",
+                )
+                action_error: BaseException | None = None
                 try:
-                    await self.operator.execute(action)
+                    # 动作**不重试**：点击/生图/写文件都不是幂等操作，
+                    # 重试会造成重复副作用。仍记录熔断失败。
+                    await self.error_handler.run(
+                        functools.partial(self.operator.execute, action),
+                        label=f"action:{action.type}",
+                        allow_retry=False,
+                    )
                 except Exception as exc:
+                    action_error = exc
                     self.event_stream.create_event(
                         EventType.ASSISTANT_THINKING_MESSAGE,
                         {"phase": "action_end", "name": action.type, "error": str(exc)},
                     )
                     raise
+                finally:
+                    await call_hook(
+                        self.hooks.after_action if self.hooks else None,
+                        action,
+                        action_error,
+                        hooks=self.hooks,
+                        name="after_action",
+                    )
                 self.event_stream.create_event(
                     EventType.ASSISTANT_THINKING_MESSAGE,
                     {"phase": "action_end", "name": action.type},
                 )
             if not self.controller.is_aborted:
                 self.controller.finish()
+        except StreamInterrupted as exc:
+            # 流式已输出内容时不可重试（classify 已判 FATAL）：
+            # 保留可读的错误，同时把"截断"这件事记进事件流
+            self.controller.fail(str(exc))
+            self.event_stream.create_event(
+                EventType.SYSTEM,
+                {
+                    "event": "stream_interrupted",
+                    "emitted": exc.emitted,
+                    "chunk_count": exc.chunk_count,
+                    "reason": str(exc),
+                },
+            )
+            await call_hook(
+                self.hooks.on_error if self.hooks else None,
+                exc,
+                hooks=self.hooks,
+                name="on_error",
+            )
+            raise
         except Exception as exc:
             self.controller.fail(str(exc))
+            await call_hook(
+                self.hooks.on_error if self.hooks else None,
+                exc,
+                hooks=self.hooks,
+                name="on_error",
+            )
             raise
+        else:
+            await call_hook(
+                self.hooks.on_finish if self.hooks else None,
+                final_answer,
+                hooks=self.hooks,
+                name="on_finish",
+            )
         finally:
             self.event_stream.create_event(EventType.AGENT_RUN_END)
         return final_answer
@@ -140,8 +224,28 @@ class Agent:
         return self.controller.status
 
     # ---- 私有 ----
+    def _emit_retry(self, label: str, attempt: int, exc: BaseException) -> None:
+        from app.runtime.core.error_handler import classify
+
+        self.event_stream.create_event(
+            EventType.SYSTEM,
+            {
+                "event": "retry",
+                "label": label,
+                "attempt": attempt,
+                "kind": classify(exc).value,
+                "error": str(exc)[:200],
+                **self.error_handler.describe(),
+            },
+        )
+
     async def _think(self) -> ParsedModelResponse:
-        """调模型：默认走流式（StreamAdapter 收敛响应 + 广播增量事件）。"""
+        """调模型：默认走流式（StreamAdapter 收敛响应 + 广播增量事件）。
+
+        重试在这一层做，且有个**关键约束**：``stream_chat`` 返回的是一次性生成器，
+        被消费过就不能重放，所以每次尝试都必须**重新创建生成器**——
+        不能在循环外建好再重试（那样第二次拿到的是空流，会静默成功并产出空响应）。
+        """
         tools = self.tool_manager.get_tools()
         system_prompt = self.engine.prepare_prompt(self.instructions, tools)
         messages = self.message_history.to_message_history(self.engine, system_prompt)
@@ -150,20 +254,29 @@ class Agent:
         # message_id 把流式增量与随后落定的 assistant_message 关联起来，
         # 客户端据此判断"哪些增量属于同一条消息"（对应 tarko 的 messageId）
         message_id = uuid.uuid4().hex
-        if self.stream:
-            result = await self.stream_adapter.consume(
-                self.client.stream_chat(request),
-                self.engine,
-                message_id,
-                # chunk 级中止检查：让"停止"在流式输出中途就能生效
-                should_abort=self.controller.should_abort,
-            )
-        else:
+
+        async def attempt() -> StreamResult:
+            if self.stream:
+                return await self.stream_adapter.consume(
+                    self.client.stream_chat(request),
+                    self.engine,
+                    message_id,
+                    # chunk 级中止检查：让"停止"在流式输出中途就能生效
+                    should_abort=self.controller.should_abort,
+                )
             response = await self.client.chat(request)
-            result = StreamResult(
+            return StreamResult(
                 parsed=self.engine.parse_model_response(response),
                 usage=response.get("usage"),
             )
+
+        result = await self.error_handler.run(
+            attempt,
+            label="model",
+            # 重试只发生在"还没吐字"的情况下：StreamInterrupted 里带了 emitted，
+            # classify 会把它判成 FATAL，所以这里的 allow_retry 仍可为 True
+            allow_retry=True,
+        )
 
         self.event_stream.create_event(
             EventType.ASSISTANT_MESSAGE, self._assistant_data(result, message_id)
