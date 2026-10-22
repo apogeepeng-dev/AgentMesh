@@ -110,6 +110,10 @@ async def test_image_chat_full_session(
         InMemoryDAOFactory(),
         client_factory=lambda model: client,
         image_provider_factory=FakeImageProvider,
+        # 本文件测的是**单 Agent 图像链路**（含"必然出图"兜底）。
+        # 多智能体图像链路（critic/refine）见 tests/test_workflow_graph.py。
+        # 这里用 workflow="off" 锁定链路，避免两种路径的行为差异污染断言。
+        workflow="off",
     )
     task = await service.create_task("画一只猫")
     await service.run_task(task.id)
@@ -172,6 +176,7 @@ async def test_fallback_generates_when_model_answers_text(
         InMemoryDAOFactory(),
         client_factory=lambda model: client,
         image_provider_factory=FakeImageProvider,
+        workflow="off",  # 同上：锁定单 Agent 链路
     )
     task = await service.create_task("画一只毛球生物")
     await service.run_task(task.id)

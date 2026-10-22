@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PIL import Image, ImageStat
 
@@ -35,6 +35,16 @@ class ImageCriticResult:
     brightness: float = 0.0
     colorfulness: float = 0.0
     suggestions: str = ""
+    #: **客观缺陷**（无法解码 / 尺寸过小 / 过黑过白）。
+    #: 与"风格问题"（饱和度低、对比度一般）区分开：只有客观缺陷才值得**重做图片**，
+    #: 风格偏好不该触发 refine——重做一次要真花钱、真等时间，
+    #: 而且"黑白极简风"也是合法作品（用它做重做条件会无限重试）。
+    defects: list[str] = field(default_factory=list)
+
+    @property
+    def hard_fail(self) -> bool:
+        """是否属于"必须重做"的失败（客观缺陷）。"""
+        return bool(self.defects)
 
 
 def evaluate_image(image_bytes: bytes) -> ImageCriticResult:
@@ -44,7 +54,10 @@ def evaluate_image(image_bytes: bytes) -> ImageCriticResult:
         img.load()
     except Exception:
         return ImageCriticResult(
-            passed=False, score=0.0, suggestions="图像无法解码，不是有效的图片文件"
+            passed=False,
+            score=0.0,
+            suggestions="图像无法解码，不是有效的图片文件",
+            defects=["图像无法解码"],
         )
 
     img = img.convert("RGB")
@@ -58,29 +71,36 @@ def evaluate_image(image_bytes: bytes) -> ImageCriticResult:
 
     score = 0.0
     problems: list[str] = []
+    defects: list[str] = []
 
-    # 1. 合法性 + 尺寸
+    # 1. 合法性 + 尺寸（尺寸过小属于客观缺陷：图根本不可用）
     min_side = min(width, height)
     if min_side >= MIN_DIMENSION:
         score += _SIZE_WEIGHT
     else:
-        problems.append(f"尺寸过小（{width}x{height}，建议 ≥{MIN_DIMENSION}px）")
+        message = f"尺寸过小（{width}x{height}，建议 ≥{MIN_DIMENSION}px）"
+        problems.append(message)
+        defects.append(message)
         score += _SIZE_WEIGHT * (min_side / MIN_DIMENSION)
 
-    # 2. 亮度
+    # 2. 亮度（过黑/过白属于客观缺陷；偏暗偏亮只是风格，不算）
     if BRIGHTNESS_MIN <= brightness <= BRIGHTNESS_MAX:
         score += _BRIGHTNESS_WEIGHT
     else:
-        problems.append(
-            f"亮度异常（均值 {brightness:.0f}，建议 {BRIGHTNESS_MIN:.0f}-{BRIGHTNESS_MAX:.0f}）"
+        message = (
+            f"亮度异常（均值 {brightness:.0f}，建议 "
+            f"{BRIGHTNESS_MIN:.0f}-{BRIGHTNESS_MAX:.0f}）"
         )
+        problems.append(message)
+        if brightness < 8 or brightness > 247:
+            defects.append(message)  # 近乎全黑/全白：一定是坏了
         near = max(
             BRIGHTNESS_MIN / max(brightness, 1e-6),
             min(brightness / BRIGHTNESS_MAX, 1.0),
         )
         score += _BRIGHTNESS_WEIGHT * min(near, 1.0)
 
-    # 3. 色彩丰富度（饱和度 + 对比度）
+    # 3. 色彩丰富度（饱和度 + 对比度）——**风格判断，不是缺陷**
     colorfulness = saturation + min(contrast / 255.0, 1.0) / 2.0  # 0-1.5，归一化
     color_score = min(colorfulness / 0.6, 1.0)  # 饱和度/对比度综合阈值
     score += _COLOR_WEIGHT * color_score
@@ -104,4 +124,5 @@ def evaluate_image(image_bytes: bytes) -> ImageCriticResult:
         brightness=round(brightness, 1),
         colorfulness=round(colorfulness, 3),
         suggestions=suggestion,
+        defects=defects,
     )

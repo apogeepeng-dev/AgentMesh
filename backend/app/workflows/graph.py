@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -30,6 +31,8 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.critic import parse_critic_result
+from app.agents.image_critic import evaluate_image
+from app.runtime.event.events import EventType
 from app.workflows.agents import PLANNABLE_STEPS, Plan
 from app.workflows.runtime import AgentRuntime, WorkflowAborted, wrap_agent
 from app.workflows.state import WorkflowState
@@ -184,26 +187,140 @@ def _make_step_node(runtime: AgentRuntime, agent_type: str) -> Any:
     return node
 
 
+def _critic_updates(
+    state: WorkflowState,
+    *,
+    passed: bool,
+    score: float,
+    suggestions: str,
+    raw: str,
+) -> dict[str, Any]:
+    """把评审结论写成 state 更新（两种评审器共用，保证状态形状一致）。"""
+    retry = state.get("retry_count", 0) + (0 if passed else 1)
+    return {
+        "critic_result": raw,
+        "critic_passed": passed,
+        "critic_score": score,
+        # 下一轮 image 的提示会带上它——这是 refine 真正生效的地方
+        "critic_suggestions": suggestions,
+        "retry_count": retry,
+    }
+
+
+def _emit_critic_verdict(
+    runtime: AgentRuntime,
+    *,
+    passed: bool,
+    score: float,
+    suggestions: str,
+    evaluator: str,
+) -> None:
+    """把评审结论写进事件流。
+
+    为什么必须发事件：评审结论**驱动 refine**（每次重做都真花钱），
+    如果只留在 graph state 里，事后既查不到"为什么又生了一次图"，
+    也无法统计评审通过率。事件流是这个项目的唯一事实源，这类决策必须留痕。
+    """
+    runtime.event_stream.create_event(
+        EventType.SYSTEM,
+        {
+            "event": "critic_verdict",
+            "evaluator": evaluator,
+            "passed": passed,
+            "score": score,
+            "suggestions": suggestions,
+            "model": runtime.model_id,
+        },
+    )
+
+
 def _make_critic_node(runtime: AgentRuntime) -> Any:
-    """评审节点：解析 JSON 结论（契约与 ``agents/critic.py`` 对齐）。"""
+    """评审节点：按模型能力选评审器。
+
+    **为什么需要两条路**：VLM 评审要"看"图（`ImageOperator` 会产出 image_url 内容块），
+    而纯文本模型（如默认的 deepseek-chat）收到 image_url 会被上游 **400**
+    —— 项目真实踩过。若强行让 critic 走模型，图像任务在默认配置下会直接失败。
+
+    所以：模型能看图 → VLM 评审（可判构图/语义）；看不了图 → 用已实现的
+    **像素级启发式评审器**（`agents/image_critic.evaluate_image`，解码后判尺寸/亮度/
+    色彩/对比度）。后者零 LLM 调用、确定性、可测，代价是判不了"画得对不对"，
+    只能判"是不是一张坏图"。这个取舍会写进事件，让用户知道评审强度。
+    """
 
     async def node(state: WorkflowState) -> dict[str, Any]:
         runtime.raise_if_aborted()
-        agent = runtime.create_agent("critic", image_bytes=state.get("image_bytes"))
+        image = state.get("image_bytes")
+
+        if image is None:
+            # 没有图就没有"评审"这回事：**不要**去调模型评一个不存在的对象
+            # （那既是白花一次调用，也会让模型凭空编出结论）。
+            _emit_critic_verdict(
+                runtime,
+                passed=False,
+                score=0.0,
+                suggestions="未生成图片，无法评审",
+                evaluator="skipped",
+            )
+            return _critic_updates(
+                state,
+                passed=False,
+                score=0.0,
+                suggestions="未生成图片，无法评审",
+                raw=json.dumps({"passed": False, "evaluator": "skipped"}, ensure_ascii=False),
+            )
+
+        if not runtime.supports_vision:
+            # 像素级评审：放线程池，避免解码大图阻塞事件循环
+            verdict = await asyncio.to_thread(evaluate_image, image)
+            raw = json.dumps(
+                {
+                    # 只有**客观缺陷**才判"未通过"→ 触发重做。
+                    # 风格问题（色彩单一/对比度一般）只写进 suggestions，不重做：
+                    # 重做一次真花钱真等时间，而"黑白极简风"是合法作品。
+                    "passed": not verdict.hard_fail,
+                    "score": verdict.score,
+                    "suggestions": verdict.suggestions,
+                    "defects": verdict.defects,
+                    "evaluator": "pixel-heuristic",
+                    "model": runtime.model_id,
+                },
+                ensure_ascii=False,
+            )
+            _emit_critic_verdict(
+                runtime,
+                passed=not verdict.hard_fail,
+                score=verdict.score,
+                suggestions=verdict.suggestions,
+                evaluator="pixel-heuristic",
+            )
+            return _critic_updates(
+                state,
+                passed=not verdict.hard_fail,
+                score=verdict.score,
+                suggestions=verdict.suggestions,
+                raw=raw,
+            )
+
+        agent = runtime.create_agent("critic", image_bytes=image)
         raw = await agent.run(state.get("goal", ""))
         if agent.controller.is_aborted or runtime.should_abort():
             raise WorkflowAborted("critic 执行期间被中止")
 
-        verdict = parse_critic_result(raw)
-        retry = state.get("retry_count", 0) + (0 if verdict.passed else 1)
-        return {
-            "critic_result": raw,
-            "critic_passed": verdict.passed,
-            "critic_score": verdict.score,
-            # 下一轮 image 的提示会带上它——这是 refine 真正生效的地方
-            "critic_suggestions": verdict.suggestions,
-            "retry_count": retry,
-        }
+        verdict_result = parse_critic_result(raw)
+        _emit_critic_verdict(
+            runtime,
+            passed=verdict_result.passed,
+            score=verdict_result.score,
+            suggestions=verdict_result.suggestions,
+            evaluator="vlm",
+        )
+        return _critic_updates(
+            state,
+            passed=verdict_result.passed,
+            score=verdict_result.score,
+            suggestions=verdict_result.suggestions,
+            raw=raw,
+        )
 
     return node
 
@@ -222,12 +339,20 @@ def _make_finalize_node() -> Any:
 
 
 def build_orchestrator(
-    runtime: AgentRuntime, *, available_steps: set[str] | None = None
+    runtime: AgentRuntime,
+    *,
+    available_steps: set[str] | None = None,
+    preset_plan: list[str] | None = None,
 ) -> Any:
     """构建并编译编排图（带内存 checkpointer）。
 
     ``available_steps``：本次任务**真的能跑**的可选步骤。默认按运行时能力推断；
     ``vision`` 需要图片输入，默认不含（没有图却规划"看图"只会得到空结论）。
+
+    ``preset_plan``：**已知计划时跳过 planner**。目的是省掉一次无意义的 LLM 调用——
+    纯图像任务的意图关键词已经能唯一确定计划，再问一次 planner 只是多花一次往返和
+    几百 token。歧义目标（多意图）才走 planner。调用方需把同样的计划作为
+    初始 state 的 ``plan_steps`` 传入。
     """
     if available_steps is None:
         available_steps = {step for step in PLANNABLE_STEPS if runtime.can_run(step)} - {
@@ -235,27 +360,36 @@ def build_orchestrator(
         }
 
     graph = StateGraph(WorkflowState)
-    graph.add_node("planner", _make_planner_node(runtime, available_steps))
     for step in PLANNABLE_STEPS:
         graph.add_node(step, _make_step_node(runtime, step))
     graph.add_node("critic", _make_critic_node(runtime))
     graph.add_node("direct", wrap_agent(runtime, "direct"))
     graph.add_node("finalize", _make_finalize_node())
 
-    graph.add_edge(START, "planner")
-    graph.add_conditional_edges(
-        "planner",
-        route_after_planner,
-        {"research": "research", "vision": "vision", "image": "image",
-         "direct": "direct", "finalize": "finalize"},
-    )
-    for step in PLANNABLE_STEPS:
+    step_targets: dict[str, str] = {
+        "research": "research",
+        "vision": "vision",
+        "image": "image",
+        "critic": "critic",
+        "finalize": "finalize",
+    }
+
+    if preset_plan is None:
+        graph.add_node("planner", _make_planner_node(runtime, available_steps))
+        graph.add_edge(START, "planner")
         graph.add_conditional_edges(
-            step,
-            route_after_step,
-            {"research": "research", "vision": "vision", "image": "image",
-             "critic": "critic", "finalize": "finalize"},
+            "planner",
+            route_after_planner,
+            {**step_targets, "direct": "direct"},
         )
+    else:
+        # 计划已给定：直接从第一步开始（初始 state 里必须带 plan_steps）
+        graph.add_conditional_edges(
+            START, route_after_planner, {**step_targets, "direct": "direct"}
+        )
+
+    for step in PLANNABLE_STEPS:
+        graph.add_conditional_edges(step, route_after_step, step_targets)
     graph.add_edge("direct", "finalize")
     graph.add_conditional_edges(
         "critic", route_after_critic, {"image": "image", "finalize": "finalize"}

@@ -24,7 +24,7 @@ from app.operators.image_provider import ImageProvider
 from app.operators.noop import NoopOperator
 from app.runtime.core.agent import Agent
 from app.runtime.event.bus import EventStreamProcessor
-from app.runtime.model.base import AgentModel
+from app.runtime.model.base import AgentModel, model_supports_vision
 from app.runtime.model.client import ModelClient
 from app.runtime.model.resolver import resolve_model
 from app.runtime.operator.base import Operator
@@ -66,6 +66,11 @@ class AgentRuntime:
         self._operator_factory = operator_factory or NoopOperator
         self._image_provider_factory = image_provider_factory
         self._model: AgentModel = resolve_model(model_id)
+        #: 本运行时用的模型能不能看图。
+        #: 编排里"评审 agent 看生成图"会给模型塞 image_url，纯文本模型会 400
+        #: （项目真实踩过）。所以这里显式记下能力，供 critic 选策略。
+        self.model_id = model_id
+        self.supports_vision = model_supports_vision(model_id)
         #: 每个 agent 创建后的回调（用于统一挂审批门等横切逻辑）
         self._on_agent_created = on_agent_created
         self._created: list[Agent] = []
@@ -127,6 +132,10 @@ class AgentRuntime:
             operator=self._build_operator(spec, image_bytes),
             event_stream=self.event_stream,
             max_iterations=spec.max_iterations,
+            # 纯文本模型收到 image_url 会被上游 400（项目真实踩过）。
+            # 图像 agent 生成图后，下一轮 observe() 会把它作为截图事件发出——
+            # 事件照发（前端要看），但**不能进模型历史**，所以按模型能力置 0。
+            max_images_count=5 if self.supports_vision else 0,
         )
         self._created.append(agent)
         if self._on_agent_created is not None:

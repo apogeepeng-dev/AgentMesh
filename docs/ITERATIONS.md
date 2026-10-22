@@ -15,7 +15,7 @@
 | 1 | RAG 知识增强链路（骨架 → 可用） | ✅ 已接入产品主链路（Agent 工具 + 知识库 API）；重排默认关闭 | 检索 231ms（混合）/ 15567ms（CPU 重排，67×）；端到端答案带《文档》（页）引用 | 第 5 条 |
 | 2 | 上下文窗口与 Token 预算管理 | 未开始 | — | 第 3 条 |
 | 3 | 生产级 HITL（挂起-恢复-单次授权-审计） | ✅ 挂起-恢复闭环已跑通（内置高危工具触发）；审批历史仍为内存、多实例唤醒待做 | 拒绝后无副作用、任务不失败；决策延迟约 22ms | 第 3/8 条 |
-| 4 | 多智能体编排接入产品主链路 | 未开始 | — | 第 4 条 |
+| 4 | 多智能体编排接入产品主链路 | ✅ 已接入（off/auto/force）；断点恢复未做、无附件上传、无并行分支 | 516 passed；一次任务一套 seq；停止可穿透图 | 第 4 条 |
 | 5 | 评测体系（横向支撑） | 🟡 合成+真实双语料套件已完成；端到端 Agent 套件待做 | 真实语料 Recall@5 0.385（随机基线 0.063） | 通用（L3 证据来源） |
 | — | 真实语料接入（PDF 解析/清洗/自动标注） | 🟡 链路已通；标注缺陷过滤待补 | 6 篇→纳入 4 篇/80 块；泄漏拦 6/32 | 第 5 条 |
 | — | 文档结构解析与语义切块 | 🟡 三信号识别 + 结构化 chunk 已完成；表格、层级校验待做 | 4 篇真实文档跨节违规 0；NIO 544 chunks | 第 5 条 |
@@ -26,6 +26,11 @@
 
 | 主题 | 一句话卖点 | 关键数字 | 日期 |
 |---|---|---|---|
+| 多智能体烧钱 bug | critic 判字面量 `pass` 而提示词要求 JSON → refine 永不过、每轮真生图 | 每任务多 1 次生图 | 2026-10-22 |
+| 无效 refine | 评审建议从不传给下一轮，"refine"= 同 prompt 重抽卡 | 建议进第二/三轮提示词 | 2026-10-22 |
+| LangGraph 静默丢键 | 未在 TypedDict 声明的 state 键会被静默丢弃，不报错 | `final_result` 恒为空 | 2026-10-22 |
+| 像素评审的边界 | "低饱和"是风格不是缺陷；只有客观缺陷才值得重做 | 1×1 图触发、纯色图不触发 | 2026-10-22 |
+| 预设计划省调用 | 意图明确时跳过 planner，不再为"要不要生图"付一次 LLM | 纯图像任务少 1 次调用 | 2026-10-22 |
 | HITL 挂起语义 | 高危工具让 Agent **真的停在原地**，批准后从断点继续同一次调用 | 挂起期任务仍 running；决策延迟 22ms | 2026-10-21 |
 | 拒绝 ≠ 失败 | 拒绝一个工具只拦这次调用，模型收错误改道，任务仍 finished | 拒绝后文件未生成 | 2026-10-21 |
 | 审批的两个收敛口 | 超时按拒绝处理 + 等待与 abort_event 竞速（否则任务永久挂住） | 0.05s 超时 → expired | 2026-10-21 |
@@ -171,6 +176,104 @@
 ---
 
 ## （新记录从这里开始，最新日期在最上）
+
+## 2026-10-22
+
+### [主题 4 · 多智能体] 接进产品链路：共享事件流 + 声明式装配 + 两个烧钱 bug
+
+- **变更类型**：功能新增（产品接线）+ 缺陷修复（×2）+ 设计修正（×3）
+- **背景与问题**：`build_orchestrator` 一直只被测试调用；`AgentService` 从不选 workflow；
+  `AgentRuntime.create_agent` 对所有节点用同一套通用提示词和同一个 operator。
+  更严重的是，接进去会撞上两个**已经在代码里的 bug**（见下），以及三处设计缺陷。
+- **候选方案与取舍**：
+  - **① 事件怎么共享**：给每个节点新建流 + 往 `global_bus` 转发 vs **注入同一个流** → 选后者。
+    产品链路里 `AgentSession` 订阅的是某个具体的流，转发会造成"两套 seq/前端看不到事件"
+    （与上次流式丢 `final_answer` 同类）。
+  - **② 计划怎么来**：每次路由调一次 LLM vs **planner 一次调用产出步骤** vs 关键词硬编码
+    → 选 planner + 关键词兜底。前者省调用；后者能表达多步；兜底应对模型不守 JSON。
+  - **③ 无视觉模型时怎么评审**：跳过评审 vs 用像素启发式 vs 强行发图 → 选像素启发式。
+    强行发图会被上游 400（纯文本模型不收 image_url）；跳过就没有自检。
+  - **④ 何时跳过 planner**：总是调 vs **意图明确时用预设计划** → 选后者。
+    纯图像任务的意图关键词已能唯一确定计划，再问一次 planner 只是多一次往返和几百 token。
+- **实现要点**：
+  1. `AgentSpec`：把"每个 agent 要什么"声明化（提示词/执行环境/工具/结果键/`max_iterations`）。
+     节点轮数收紧到 2–8——Agent 默认 1000，编排节点跑飞就是烧钱。
+  2. `AgentRuntime`：共享注入的 `event_stream`、按 spec 装配、能力探测（`can_run`）、
+     中止穿透（`WorkflowAborted`）、产物入 state。
+  3. `graph`：计划驱动路由 + critic 契约修正 + refine 注入 + 关键词兜底 + 按能力裁剪计划。
+  4. `TaskRunner` 抽象（`SingleAgentRunner` / `WorkflowRunner`）：`AgentSession` 只依赖
+     `event_stream / controller / run / abort`，于是 B 的停止、落库、状态映射两条链路共用。
+  5. critic 双实现：能看图 → VLM 评审；看不了 → 像素评审（`evaluate_image`，零 LLM 调用）。
+  6. 选路 `AGENTMESH_WORKFLOW=off|auto|force`。
+- **改动清单**：
+
+  | 文件 | 位置 | 改了什么 | 为什么 |
+  |---|---|---|---|
+  | `app/agents/prompts.py` | 新增 | 集中各 agent 提示词 | 单 agent 与编排共用，避免两处漂移 |
+  | `app/workflows/agents.py` | 新增 | `AgentSpec` / `OperatorKind` / `default_specs` / `Plan` | 声明式装配，加 agent = 加一条 spec |
+  | `app/workflows/runtime.py` | 重写 | 共享流 + spec 装配 + 中止 + 产物 | 三条不变式 |
+  | `app/workflows/graph.py` | 重写 | 计划路由 + critic 契约 + refine 注入 + 像素评审 | 见踩坑 1–4 |
+  | `app/workflows/state.py` | 扩展 | 计划队列 / critic 结构化字段 / image_bytes | 状态契约 |
+  | `app/services/runner.py` | 新增 | `TaskRunner` / `SingleAgentRunner` / `WorkflowRunner` | 两条链路共用会话层 |
+  | `app/services/agent_service.py` | 重写会话层 + 选路 | `_build_runner` / `_build_workflow_runner` / `_preset_plan` | 产品接线 |
+  | `app/runtime/model/base.py` | 新增 | `VISION_CAPABLE_MODELS` + `model_supports_vision` | 能力矩阵（保守默认） |
+  | `app/agents/image_critic.py` | 新增 `defects` / `hard_fail` | 区分客观缺陷与风格问题 | 见踩坑 5 |
+  | `tests/test_workflow_{runtime,graph,product}.py` | 重写/新增（18+19+15） | 内核 + 产品链路 | 回归防护 |
+
+- **验证与数据**：后端 `469 → 516 passed`；`ruff check app scripts tests` 全过。
+  产品链路测试覆盖：选路（off/auto/force）、预设计划跳过 planner、
+  一次任务只有一套单调 seq、停止穿透图（ABORTED 而非 ERROR）、
+  `critic_verdict` 事件留痕、图像任务不落到兜底路径。
+- **踩坑与改进**：
+  1. **critic 契约不一致 → refine 永远命中（真烧钱）**：路由判
+     `state["critic_result"] == "pass"`，而 critic agent 的提示词要求输出 JSON。
+     `== "pass"` 恒为假 → 每次都 refine 到上限 → **每轮真生一次图**。
+     修法：用 `parse_critic_result` 解析、布尔路由；解析失败按未通过（保守）。
+     原测试其实也编码了这个错误契约（断言 critic 返回字面量 `"pass"`），一并改掉。
+  2. **refine 是无效重试**：`suggestions` 从没传给下一轮 image，
+     "refine"等于同一个 prompt 重抽一次卡。修法：建议进 state → 拼进下一轮提示词；
+     测试断言第 2 轮 image 的 instructions 里确实带了评审意见。
+  3. **LangGraph 会静默丢弃未声明的 state 键**：`direct_result` 没写进 `WorkflowState`，
+     节点返回它之后 `final_result` 一直是空——不报错、只丢数据。测试抓到的。
+  4. **纯文本模型 + 图像节点 = 400**：图像 agent 生成后，下一轮 `observe()` 会把截图
+     作为事件发出（前端要看），但**不能进模型历史**。修法：按模型能力设
+     `max_images_count=0`；并让 critic 在无视觉能力时走像素评审。
+  5. **像素评审把"风格"当成"缺陷"，白付一次重做**：最初用 `passed` 直接决定是否 refine，
+     结果"低饱和/对比度一般"也会触发重做。修法：区分 `defects`（解码失败/尺寸过小/
+     近乎全黑全白）与风格问题——**只有客观缺陷才重做**，风格只写进建议。
+     （`test_image_chat` 里那个 1×1 PNG 恰好暴露了这点。）
+  6. **没有图时不该"评审"**：critic 节点原本无论有没有图都会建 agent 去评审，
+     等于让模型凭空编结论。修法：无图直接返回 `evaluator="skipped"`，不发模型调用。
+  7. **纯图像任务白付一次 planner 调用**：意图关键词已能唯一确定计划。
+     修法：`_preset_plan` 给出预设计划并跳过 planner；歧义目标（"查资料并画图"）才走 planner。
+- **⭐ 面试可用点**：
+  - "把多智能体接进产品时，我先发现两个**已经在代码里的烧钱 bug**：critic 路由判字面量
+    `'pass'`，而 critic 的提示词要求输出 JSON——等于 refine 永远不会通过，每个图像任务都
+    多生一次图。第二个是 refine 从不把评审建议传给下一轮，所谓 refine 只是同一个 prompt
+    重抽卡。两个都不是新功能的问题，是'看起来能跑'的代码在偷偷花钱。"
+  - "事件流我坚持'一个任务只有一条流一套 seq'。原实现每个节点新建流再转发到一个
+    global bus，而产品里会话层订阅的是具体某条流——接进去就是前端看不到事件，
+    或者两套编号导致重连漏事件。这个坑我在做流式时踩过一次，不想再踩第二次。"
+  - "纯文本模型收到 image_url 会 400。所以图像任务的评审我给了两条路：
+    有视觉模型就走 VLM 评审，没有就用像素启发式（解码后判尺寸/亮度/对比度），
+    **零 LLM 调用**。这比'先发一次试试、失败了再降级'可靠——试错要付一次真实请求的代价。"
+  - "像素评审我一开始用总分决定要不要重做，结果'色彩单一'也会触发重做。
+    但重做一次是真花钱真等时间，而黑白极简风也是合法作品。所以我把它拆成
+    **客观缺陷**（解码失败/尺寸过小/全黑全白）和**风格问题**：只有前者才重做。"
+  - "LangGraph 有个静默行为：节点返回的 state 键如果没在 TypedDict 里声明，会被直接丢弃，
+    不报错。我加了个 `direct` 节点之后 `final_result` 一直是空，最后是测试把它逼出来的。"
+- **待办 / 残留风险**：
+  1. checkpointer 仍是 `MemorySaver`（进程内），**断点恢复没有做**——HITL 走的是协程挂起，
+     不是 LangGraph interrupt。文档不声称支持重启恢复。
+  2. `vision` 步骤保留但**默认不可用**：`Task` 没有附件字段，上传链路（`/api/files`）未实现，
+     所以"看图"这类任务仍走不了编排。
+  3. 计划最多 3 步、只支持 research/vision/image 三类；没有并行分支（research 与 vision 串行）。
+  4. 选路是启发式（关键词 + 能力），没有用模型判断"这个任务值不值得多智能体"。
+  5. 每个节点独立 LLM 调用，多步任务的 token 成本明显高于单 agent——尚无预算上限（F 迭代解决）。
+
+- **相关文件**：`backend/app/workflows/{agents,runtime,graph,state}.py`、
+  `backend/app/services/{runner,agent_service}.py`、`backend/app/agents/{prompts,image_critic}.py`、
+  `backend/app/runtime/model/base.py`、`backend/tests/test_workflow_{runtime,graph,product}.py`
 
 ## 2026-10-21
 

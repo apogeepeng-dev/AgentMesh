@@ -70,10 +70,47 @@ class MockOperator(BaseOperator):
 
 
 class FakeImageProvider:
-    """假生图后端：返回可识别的字节，便于断言 image_bytes 进了 state。"""
+    """假生图后端：返回**可解码**的 PNG，便于像素评审器工作。"""
+
+    def __init__(self, color: tuple[int, int, int] | None = None, size: int = 256) -> None:
+        self._color = color
+        self._size = size
 
     async def generate(self, prompt: str) -> bytes:
-        return b"\x89PNG_fake"
+        return _png_bytes(self._color, self._size)
+
+
+class TinyImageProvider(FakeImageProvider):
+    """返回 32×32 的图：制造**客观缺陷**（尺寸过小），用于验证 refine 触发。"""
+
+    def __init__(self) -> None:
+        super().__init__(size=32)
+
+
+def _png_bytes(color: tuple[int, int, int] | None = None, size: int = 256) -> bytes:
+    """生成一张真实 PNG。
+
+    ``color=None`` → 高对比高饱和的"彩色噪声"（像素评审判通过）；
+    给单一颜色 → 纯色图（评审会提"色彩单一"的**风格建议**，但不算缺陷）。
+    """
+    import io
+
+    from PIL import Image
+
+    image = Image.new("RGB", (size, size))
+    if color is None:
+        image.putdata(
+            [
+                (x * 3 % 256, y * 5 % 256, (x + y) % 256)
+                for y in range(size)
+                for x in range(size)
+            ]
+        )
+    else:
+        image.putdata([color] * (size * size))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _plan(steps: list[str], reason: str = "test") -> str:
@@ -91,13 +128,17 @@ def _runtime(
     stream: EventStreamProcessor | None = None,
     tools: dict[str, Any] | None = None,
     on_agent_created: Any = None,
+    model_id: str = "gpt-4o",
+    image_provider: Any = None,
 ) -> AgentRuntime:
+    """默认用视觉模型（gpt-4o）→ critic 走 VLM 路径；纯文本路径由专职用例覆盖。"""
     return AgentRuntime(
         client_factory=lambda agent_type: ScriptedClient(script, agent_type),
         event_stream=stream or EventStreamProcessor(),
         tool_provider=(lambda name: (tools or {}).get(name)),
         operator_factory=MockOperator,
-        image_provider_factory=lambda: FakeImageProvider(),
+        image_provider_factory=lambda: (image_provider or FakeImageProvider()),
+        model_id=model_id,
         on_agent_created=on_agent_created,
     )
 
@@ -325,3 +366,106 @@ async def test_abort_inside_node_raises_workflow_aborted() -> None:
 
     with pytest.raises(WorkflowAborted):
         await _run(_graph(runtime), "画一张猫", "t-abort")
+
+
+# ---------------- 纯文本模型：critic 必须走像素评审 ----------------
+
+
+async def test_text_only_model_uses_pixel_critic_and_never_sends_image() -> None:
+    """★ 关键：deepseek-chat 这类纯文本模型收到 image_url 会被上游 400。
+
+    所以文本模型下 critic **不允许创建 agent**（否则会给它塞图）；
+    必须改用像素级评审器——零 LLM 调用、确定性。
+    """
+    script = {
+        "planner": [_plan(["image"])],
+        "image": [
+            json.dumps({"action_type": "generate_image", "inputs": {"prompt": "cat"}}),
+            json.dumps({"action_type": "finished", "answer": "图片已生成"}),
+        ],
+        # 故意给一个"VLM 会通过"的脚本：若它被调用，说明走错了路径
+        "critic": [_verdict(True)],
+    }
+    runtime = _runtime(script, model_id="deepseek-chat")
+    state = await _run(_graph(runtime), "画一张猫", "t-pixel")
+
+    # 没有创建 critic agent → 没有机会把 image_url 发给纯文本模型
+    assert runs_of(runtime, "critic") == 0
+    # 结论来自像素评审器，且评分落在合法区间
+    assert "pixel-heuristic" in state["critic_result"]
+    assert 0.0 <= state["critic_score"] <= 1.0
+    assert state["critic_passed"] is True  # 彩色噪声图应通过
+
+
+async def test_pixel_critic_refines_only_on_objective_defects() -> None:
+    """★ 只有**客观缺陷**才重做，风格问题不重做。
+
+    重做一次真花钱真等时间；而"色彩单一/对比度一般"是风格判断，
+    黑白极简风也是合法作品——拿它当重做条件会导致无限重试。
+    这里用一张 32×32 的小图制造**尺寸缺陷**（客观不可用），应当触发 refine。
+    """
+    script = {
+        "planner": [_plan(["image"])],
+        "image": [
+            json.dumps({"action_type": "generate_image", "inputs": {"prompt": "cat"}}),
+            json.dumps({"action_type": "finished", "answer": "图片已生成"}),
+        ],
+        "critic": [],
+    }
+    runtime = _runtime(
+        script, model_id="deepseek-chat", image_provider=TinyImageProvider()
+    )
+    state = await _run(_graph(runtime), "画一张猫", "t-pixel-tiny")
+
+    assert state["critic_passed"] is False
+    assert "尺寸过小" in state["critic_suggestions"]
+    assert runs_of(runtime, "image") >= 2  # 触发了 refine
+
+
+async def test_pixel_critic_accepts_flat_image_without_refining() -> None:
+    """纯色图（低饱和）是**风格**而非缺陷 → 不重做。"""
+    script = {
+        "planner": [_plan(["image"])],
+        "image": [
+            json.dumps({"action_type": "generate_image", "inputs": {"prompt": "cat"}}),
+            json.dumps({"action_type": "finished", "answer": "图片已生成"}),
+        ],
+        "critic": [],
+    }
+    runtime = _runtime(
+        script, model_id="deepseek-chat", image_provider=FakeImageProvider((128, 128, 128))
+    )
+    state = await _run(_graph(runtime), "画一张猫", "t-pixel-flat")
+
+    assert state["critic_passed"] is True
+    assert runs_of(runtime, "image") == 1  # 没有白跑第二次
+    # 风格建议仍然记录，只是不触发重做
+    assert "色彩" in state["critic_suggestions"]
+
+
+async def test_vision_model_uses_vlm_critic() -> None:
+    """视觉模型下才走 VLM 评审（能判语义，但一次额外 LLM 调用）。"""
+    script = {
+        "planner": [_plan(["image"])],
+        "image": [
+            json.dumps({"action_type": "generate_image", "inputs": {"prompt": "cat"}}),
+            json.dumps({"action_type": "finished", "answer": "图片已生成"}),
+        ],
+        "critic": [_verdict(True, "构图完整")],
+    }
+    runtime = _runtime(script, model_id="gpt-4o")
+    state = await _run(_graph(runtime), "画一张猫", "t-vlm")
+
+    assert runs_of(runtime, "critic") == 1
+    assert state["critic_result"] == _verdict(True, "构图完整")
+    assert state["critic_passed"] is True
+
+
+def test_model_supports_vision_matrix() -> None:
+    from app.runtime.model.base import model_supports_vision
+
+    assert model_supports_vision("gpt-4o") is True
+    assert model_supports_vision("qwen-vl-max") is True
+    # 保守默认：不在白名单里就当作不支持
+    assert model_supports_vision("deepseek-chat") is False
+    assert model_supports_vision("unknown-model") is False

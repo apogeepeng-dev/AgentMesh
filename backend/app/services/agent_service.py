@@ -40,14 +40,27 @@ from app.runtime.model.base import AgentModel
 from app.runtime.model.client import ModelClient
 from app.runtime.model.content import image_bytes_to_data_url
 from app.runtime.model.resolver import create_client, resolve_model
-from app.runtime.operator.base import Action, Operator
+from app.runtime.operator.base import Operator
+from app.runtime.tool.base import Tool
 from app.runtime.tool.registry import ToolManager
+from app.services.runner import SingleAgentRunner, TaskRunner, WorkflowRunner
 from app.tools.builtin import build_builtin_tools
+from app.workflows.agents import PLANNABLE_STEPS
+from app.workflows.graph import build_orchestrator
+from app.workflows.runtime import AgentRuntime
 
 # 提示词统一放在 app/agents/prompts.py：
 # 单 Agent 产品路径与多智能体编排共用同一份，避免两处定义漂移
 DEFAULT_INSTRUCTIONS = prompts.DEFAULT_INSTRUCTIONS
 IMAGE_AGENT_INSTRUCTIONS = prompts.IMAGE_AGENT_INSTRUCTIONS
+
+#: 命中这些词时认为目标是"检索类"，值得走"规划 + 检索"的编排（仅在有知识库时生效）
+_RESEARCH_HINTS = ("搜", "查", "资料", "政策", "规定", "制度", "文档", "知识库", "research")
+
+
+def _looks_like_research(goal: str) -> bool:
+    lowered = (goal or "").lower()
+    return any(hint in lowered for hint in _RESEARCH_HINTS)
 
 #: 接入知识库后追加的检索指引。
 #: 用"追加"而不是替换默认 instructions，是为了不覆盖调用方传入的自定义提示词；
@@ -85,17 +98,22 @@ def _to_task_status(status: AgentStatus) -> TaskStatus:
 
 
 class AgentSession:
-    """一次任务的会话包装器：构建 Agent → 后台 run → 事件落库 + 推流。"""
+    """一次任务的会话包装器：构建 runner → 后台 run → 事件落库 + 推流。
+
+    只依赖 :class:`~app.services.runner.TaskRunner` 的四个能力
+    （event_stream / controller / run / abort），因此单 Agent 与多智能体
+    两条链路共用同一套落库、推流、状态映射与停止逻辑。
+    """
 
     def __init__(
         self,
         task: Task,
-        agent: Agent,
+        runner: TaskRunner,
         task_repo: TaskRepository,
         event_store: EventStore,
     ) -> None:
         self.task = task
-        self.agent = agent
+        self.runner = runner
         self.task_repo = task_repo
         self.event_store = event_store
         self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -112,29 +130,29 @@ class AgentSession:
         先在事件流里留一条 ``SYSTEM`` 审计事件（durable，可回放），再置中止——
         这样"谁在什么时候停了任务"在 Trace 里查得到，而不是只体现在最终状态上。
         """
-        was_running = self.agent.controller.is_running
+        was_running = self.runner.controller.is_running
         if was_running:
-            self.agent.event_stream.create_event(
+            self.runner.event_stream.create_event(
                 EventType.SYSTEM,
                 {"event": "stop_requested", "reason": "user", "task_id": self.task.id},
             )
-        return self.agent.abort()
+        return self.runner.abort()
 
     async def _run(self) -> None:
         # 同步事件回调 → 异步队列（订阅回调是同步的，持久化/推流是异步的）
-        unsubscribe = self.agent.event_stream.subscribe(self._enqueue)
+        unsubscribe = self.runner.event_stream.subscribe(self._enqueue)
         drain = asyncio.create_task(self._drain())
         did_fallback = False
         try:
-            await self.agent.run(self.task.goal)
+            await self.runner.run(self.task.goal)
         except Exception:
-            # agent.run 内部已把异常记录进 controller 并置 ERROR 后 re-raise；
+            # runner 内部已把异常记录进 controller 并置 ERROR 后 re-raise；
             # 这里吞掉，只负责把任务状态落库，避免后台任务产生未捕获异常告警。
             pass
         finally:
             try:
-                # 兜底：图像意图但模型没触发 generate_image（例如直接回了文字），
-                # 仍要出图——保证"聊天画图"必然有结果
+                # 兜底：图像意图但没出图（例如模型直接回了文字），仍要出图
+                # ——保证"聊天画图"必然有结果
                 did_fallback = await self._fallback_generate_if_needed()
             finally:
                 unsubscribe()
@@ -148,22 +166,20 @@ class AgentSession:
     async def _fallback_generate_if_needed(self) -> bool:
         """图像意图但未生成图时的兜底：直接用 goal 当 prompt 生成，并推送截图事件。"""
         # 用户已点"停止"时不能兜底出图——那等于无视停止指令，还白花一次生成成本
-        if self.agent.controller.is_aborted:
+        if self.runner.controller.is_aborted:
             return False
         if not is_image_goal(self.task.goal):
             return False
-        operator = self.agent.operator
-        if not hasattr(operator, "generated_image") or operator.generated_image is not None:
+        if self.runner.generated_image() is not None:
             return False
         try:
-            await operator.execute(Action(type="generate_image", inputs={"prompt": self.task.goal}))
+            image = await self.runner.fallback_generate(self.task.goal)
         except Exception:
             return False
-        image = operator.generated_image
         if image is None:
             return False
         # 截图事件推给前端（TracePanel 直接渲染）
-        self.agent.event_stream.create_event(
+        self.runner.event_stream.create_event(
             EventType.ENVIRONMENT_INPUT,
             {
                 "type": "screenshot",
@@ -172,22 +188,22 @@ class AgentSession:
             },
         )
         # 模型若完全没给 final_answer，补一条（前端已把截图内嵌到对话里）
-        if not self.agent.event_stream.get_events_by_type(EventType.FINAL_ANSWER):
-            self.agent.event_stream.create_event(
+        if not self.runner.event_stream.get_events_by_type(EventType.FINAL_ANSWER):
+            self.runner.event_stream.create_event(
                 EventType.FINAL_ANSWER, {"content": "图片已生成完成 ✅"}
             )
         return True
 
     def _resolve_status(self, did_fallback: bool) -> TaskStatus:
-        if self.agent.controller.is_aborted:
+        if self.runner.controller.is_aborted:
             return TaskStatus.ABORTED
         if did_fallback:
             return TaskStatus.FINISHED
-        return _to_task_status(self.agent.controller.status)
+        return _to_task_status(self.runner.controller.status)
 
     def _save_generated_image(self) -> None:
         """图像任务：把生成的图片落盘到 artifacts/（供用户取用）。"""
-        image = getattr(self.agent.operator, "generated_image", None)
+        image = self.runner.generated_image()
         if not image:
             return
         ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -256,6 +272,8 @@ class AgentService:
         enable_builtin_tools: bool = False,
         approval_timeout: float | None = DEFAULT_APPROVAL_TIMEOUT,
         builtin_workspace: Path | None = None,
+        workflow: str = "auto",
+        workflow_client_factory: Callable[[str], ModelClient] | None = None,
     ) -> None:
         self.dao = dao_factory
         self._client_factory = client_factory
@@ -271,6 +289,10 @@ class AgentService:
         self._approval_timeout = approval_timeout
         # 内置工具的工作区（写文件只能落在这里）；None 用默认 backend/artifacts/workspace
         self._builtin_workspace = builtin_workspace
+        #: 多智能体选路：off（只走单 agent）| auto（按任务特征）| force（总是走图）
+        self._workflow_mode = workflow
+        #: 按 agent 类型构造 client（缺省所有节点用同一模型）
+        self._workflow_client_factory = workflow_client_factory
         self._sessions: dict[str, AgentSession] = {}
 
     async def create_task(
@@ -290,12 +312,12 @@ class AgentService:
         task = await self.dao.task_repository().get(task_id)
         if task is None:
             raise KeyError(f"任务不存在: {task_id}")
-        agent = self._build_agent(task)
+        runner = self._build_runner(task)
         # 多轮记忆：把同 session 先前任务的持久化事件回灌进本次事件流，
         # MessageHistory 重建消息列表时自然带上历史轮次
-        await self._hydrate_session_history(agent, task)
+        await self._hydrate_session_history(runner.event_stream, task)
         session = AgentSession(
-            task, agent, self.dao.task_repository(), self.dao.event_store()
+            task, runner, self.dao.task_repository(), self.dao.event_store()
         )
         self._sessions[task_id] = session
         await self.dao.task_repository().update_status(task_id, TaskStatus.RUNNING)
@@ -337,12 +359,17 @@ class AgentService:
     )
     _HYDRATE_MAX_EVENTS = 50  # 封顶防上下文膨胀
 
-    async def _hydrate_session_history(self, agent: Agent, task: Task) -> None:
+    async def _hydrate_session_history(
+        self, event_stream: EventStreamProcessor, task: Task
+    ) -> None:
         """把同 session 先前任务的持久化事件回灌进本次事件流（多轮记忆）。
 
         遵循"事件流是唯一事实源"：不直接改 MessageHistory，只把 durable 事件
         按时间序重放进内存流，历史重建逻辑保持不变。回放在订阅者接入前完成，
         因此不会重复推流给前端。
+
+        参数从"agent"改成"事件流"：多智能体链路没有单一 agent，
+        但它同样只有一条流，回灌逻辑不变。
         """
         if not task.session_id:
             return
@@ -360,7 +387,7 @@ class AgentService:
                 continue
             if event.type == EventType.ENVIRONMENT_INPUT and event.data.get("type") == "screenshot":
                 continue
-            agent.event_stream.send_event(
+            event_stream.send_event(
                 BaseEvent(
                     id=event.id,
                     type=EventType(event.type),
@@ -402,6 +429,114 @@ class AgentService:
         if self.knowledge_base is None or not self.knowledge_base.has_documents:
             return self.instructions
         return self.instructions + KNOWLEDGE_HINT
+
+    def _build_runner(self, task: Task) -> TaskRunner:
+        """按配置与任务特征选择单 Agent 或多智能体编排。"""
+        if self._should_use_workflow(task):
+            return self._build_workflow_runner(task)
+        return SingleAgentRunner(self._build_agent(task))
+
+    def _should_use_workflow(self, task: Task) -> bool:
+        """选路规则（``AGENTMESH_WORKFLOW=off|auto|force``）。
+
+        ``auto`` 的两条判据，都能说清为什么：
+
+        1. **图像任务**：workflow 多一层 critic 自检（纯文本模型下用像素评审，
+           零额外 LLM 调用），比"单 agent 生完就结束"质量更高；
+           且 workflow 也保留了"必然出图"的兜底，不会退化可用性。
+        2. **知识库有内容 + 目标像检索类问题**：这时才值得为"规划 + 检索"多付一次
+           planner 调用；否则（普通问答/闲聊）走单 agent，少一次 LLM 往返。
+
+        注意：没有知识库、也不是图像任务时**不**走图——否则只是多一层开销。
+        """
+        if self._workflow_mode == "off":
+            return False
+        if self._workflow_mode == "force":
+            return True
+        if is_image_goal(task.goal):
+            return True
+        return self._has_knowledge() and _looks_like_research(task.goal)
+
+    def _has_knowledge(self) -> bool:
+        return self.knowledge_base is not None and self.knowledge_base.has_documents
+
+    def _tool_map(self) -> dict[str, Tool]:
+        """本次任务可用的工具（名字 → Tool）。单 agent 与编排共用同一份。"""
+        tools: dict[str, Tool] = {}
+        if self._has_knowledge():
+            tools["knowledge_search"] = build_knowledge_search_tool(
+                self.knowledge_base.retriever  # type: ignore[union-attr]
+            )
+        if self._enable_builtin_tools:
+            for tool in build_builtin_tools(self._builtin_workspace):
+                tools[tool.name] = tool
+        return tools
+
+    def _build_workflow_runner(self, task: Task) -> WorkflowRunner:
+        model = resolve_model(task.model_id)
+        stream = EventStreamProcessor()
+        tools = self._tool_map()
+        # 按 agent 类型构造 client：让调用方可以给 critic 换视觉模型、
+        # 或给某些节点单独限流/计量（默认所有节点同一个模型）
+        make_client = self._workflow_client_factory or (
+            lambda agent_type: self._client_factory(model)
+        )
+        runtime = AgentRuntime(
+            client_factory=make_client,
+            event_stream=stream,
+            tool_provider=tools.get,
+            operator_factory=self._operator_factory,
+            image_provider_factory=self._image_provider_factory,
+            model_id=task.model_id,
+            on_agent_created=lambda agent: self._attach_approval_gate(agent, task),
+        )
+        available = {
+            step
+            for step in PLANNABLE_STEPS
+            if runtime.can_run(step) and (step != "vision")  # 没有图片输入就不规划"看图"
+        }
+
+        # 意图明确时直接给定计划、跳过 planner：省一次 LLM 往返。
+        # 只对"关键词就能唯一确定"的情况这么做；多意图（如"查资料并画图"）交给 planner。
+        preset = self._preset_plan(task, available)
+        graph = build_orchestrator(
+            runtime, available_steps=available, preset_plan=preset
+        )
+
+        async def _fallback_image(prompt: str) -> bytes | None:
+            provider = self._image_provider_factory()
+            try:
+                return await provider.generate(prompt)
+            except Exception:
+                return None
+            finally:
+                close = getattr(provider, "close", None)
+                if close is not None:
+                    await close()
+
+        return WorkflowRunner(
+            graph=graph,
+            runtime=runtime,
+            task_id=task.id,
+            fallback_image=_fallback_image,
+            initial_state={"plan_steps": preset} if preset is not None else None,
+        )
+
+    @staticmethod
+    def _preset_plan(task: Task, available: set[str]) -> list[str] | None:
+        """能靠关键词唯一确定计划时返回它（跳过 planner）；否则 ``None``。
+
+        - 纯图像意图（不含检索词）→ ``["image"]``
+        - 纯检索意图（不含图像词）→ ``["research"]``
+        - 两者都有（如"查资料并画图"）→ ``None``，交给 planner 决定顺序
+        """
+        wants_image = is_image_goal(task.goal)
+        wants_research = _looks_like_research(task.goal)
+        if wants_image and not wants_research and "image" in available:
+            return ["image"]
+        if wants_research and not wants_image and "research" in available:
+            return ["research"]
+        return None
 
     def _build_agent(self, task: Task) -> Agent:
         model = resolve_model(task.model_id)

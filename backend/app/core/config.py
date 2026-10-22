@@ -91,6 +91,10 @@ class Settings(BaseSettings):
     # 等待人工审批的时长（秒）。超时按**拒绝**处理（fail-safe）
     hitl_timeout_seconds: float = 300.0
 
+    # ---- 多智能体编排 ----
+    # off：只走单 Agent（最省）；auto：按任务特征选路；force：总是走编排图
+    workflow: str = "auto"
+
 
 @lru_cache
 def get_settings() -> Settings:

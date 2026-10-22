@@ -49,4 +49,5 @@ def get_agent_service() -> AgentService:
         approval_service=get_approval_service(),
         enable_builtin_tools=settings.builtin_tools,
         approval_timeout=settings.hitl_timeout_seconds,
+        workflow=settings.workflow,
     )

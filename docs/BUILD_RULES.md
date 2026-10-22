@@ -71,6 +71,16 @@
 - 前端审批面板改为轮询并显示参数摘要（否则 Agent 挂起后看不到请求）
 - 后端测试 `450 → 469`
 
+**✅ 后续迭代 D 完成：多智能体接入产品链路**（细节见 `ITERATIONS.md` 2026-10-22）：
+- `AgentSpec` 声明式注册表（提示词/执行环境/工具/结果键/节点轮数上限）
+- **一任务一条事件流一套 seq**：所有节点共享注入的 `EventStreamProcessor`
+- **修掉两个真 bug**：critic 契约不一致（`== "pass"` vs JSON）导致 refine 永远命中、
+  每轮真生一次图；refine 从不注入 suggestions（等于同 prompt 重抽卡）
+- 计划驱动路由（planner 一次调用产出步骤）+ 关键词兜底 + **按能力裁剪计划**
+- 纯文本模型下 critic 走**像素级评审**（零 LLM 调用），只有客观缺陷才触发重做
+- `TaskRunner` 抽象：`SingleAgentRunner` / `WorkflowRunner`，B 的停止可穿透图
+- 后端测试 `469 → 516`；`AGENTMESH_WORKFLOW=off|auto|force`
+
 **后续可选增强**（非必须，作为迭代方向）：
 - 流式收尾：`assistant_streaming_tool_call` 默认关（同 tarko）；`first_content_ms` 未进 Trace 聚合
 - 主题 2 上下文窗口与 Token 预算管理 / 主题 3 生产级 HITL / 主题 4 多智能体编排接入产品主链路
