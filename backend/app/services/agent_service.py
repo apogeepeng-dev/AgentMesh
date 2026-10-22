@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app.agents import prompts
 from app.auth.approvals import DEFAULT_TIMEOUT_SECONDS as DEFAULT_APPROVAL_TIMEOUT
 from app.auth.approvals import ApprovalService
 from app.auth.gate import ApprovalGate
@@ -43,7 +44,10 @@ from app.runtime.operator.base import Action, Operator
 from app.runtime.tool.registry import ToolManager
 from app.tools.builtin import build_builtin_tools
 
-DEFAULT_INSTRUCTIONS = "你是 AgentMesh 的智能助手，请根据用户目标逐步完成任务。"
+# 提示词统一放在 app/agents/prompts.py：
+# 单 Agent 产品路径与多智能体编排共用同一份，避免两处定义漂移
+DEFAULT_INSTRUCTIONS = prompts.DEFAULT_INSTRUCTIONS
+IMAGE_AGENT_INSTRUCTIONS = prompts.IMAGE_AGENT_INSTRUCTIONS
 
 #: 接入知识库后追加的检索指引。
 #: 用"追加"而不是替换默认 instructions，是为了不覆盖调用方传入的自定义提示词；
@@ -52,14 +56,6 @@ KNOWLEDGE_HINT = (
     "\n\n你可以调用 `knowledge_search` 工具检索企业知识库。"
     "遇到事实、数据、政策、流程类问题时，应先检索再作答；"
     "答案中请标注引用的文档与章节（工具会返回带来源的片段）。"
-)
-
-IMAGE_AGENT_INSTRUCTIONS = (
-    "你是图像生成 Agent。用户要一张图时，按两步输出 JSON：\n"
-    '第 1 步输出：{"action_type": "generate_image", "inputs": '
-    '{"prompt": "<英文画面描述>"}}\n'
-    "第 2 步：图片生成后你无法看到图片，不要尝试分析它，直接输出："
-    '{"action_type": "finished", "answer": "图片已生成完成，已展示在对话中 ✅"}'
 )
 
 # 图像意图关键词（启发式；命中即走图像生成链路）
