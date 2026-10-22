@@ -14,9 +14,17 @@ from app.runtime.model.client import ModelClient
 
 
 def test_load_cases() -> None:
+    """用例集已升级为「带期望断言」的版本（H 迭代）。
+
+    旧的 `success = 有 final_answer` 定义被 `judge` 取代；
+    `load_cases()` 作为兼容别名保留，返回同一批用例。
+    """
     cases = load_cases()
-    assert len(cases) == 6
-    assert {c.category for c in cases} == {"qa", "image", "web"}
+    assert len(cases) >= 8
+    assert {"qa", "knowledge", "tool", "image", "control"} <= {c.category for c in cases}
+    # 每条用例都必须能说清"怎样才算通过"
+    assert any(c.expect.must_contain for c in cases)
+    assert any(c.expect.must_call_tools for c in cases)
 
 
 def test_compute_metrics() -> None:

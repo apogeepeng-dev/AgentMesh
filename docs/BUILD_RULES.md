@@ -81,6 +81,18 @@
 - `TaskRunner` 抽象：`SingleAgentRunner` / `WorkflowRunner`，B 的停止可穿透图
 - 后端测试 `469 → 516`；`AGENTMESH_WORKFLOW=off|auto|force`
 
+**✅ 后续迭代 H 完成：Agent 评测套件**（细节见 `ITERATIONS.md` 2026-10-22）：
+- **把"假成功率"换掉**：旧定义是"有 final_answer 就算成功"，现在是四维判分
+  （状态 + 事实命中 + 工具行为 + 步数上限）+ 失败归因
+- `judge.py` 纯函数，27 个单测覆盖每种失败模式（不真跑模型即可验证判分器）
+- `agent_runner.py` 走 **AgentService 产品链路**（不是裸 Agent），从 durable 事件采集
+- 离线模式 = 脚本化"完美模型"跑通除模型外全链路（框架回归保护，应接近 100%）
+- 能力不可用的用例**跳过并记账**，不算失败
+- 真实 DeepSeek 实测：**8/8 通过**，工具 p/r 0.750/1.000，平均 1111 token、$0.000186/用例
+- 顺带修掉三个真缺陷：动作 JSON 夹在正文里导致动作不执行、`查一下当前时间`被判成检索任务、
+  指标聚合漏算 token/cost
+- 后端测试 `516 → 540`
+
 **后续可选增强**（非必须，作为迭代方向）：
 - 流式收尾：`assistant_streaming_tool_call` 默认关（同 tarko）；`first_content_ms` 未进 Trace 聚合
 - 主题 2 上下文窗口与 Token 预算管理 / 主题 3 生产级 HITL / 主题 4 多智能体编排接入产品主链路

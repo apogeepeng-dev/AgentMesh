@@ -54,8 +54,23 @@ from app.workflows.runtime import AgentRuntime
 DEFAULT_INSTRUCTIONS = prompts.DEFAULT_INSTRUCTIONS
 IMAGE_AGENT_INSTRUCTIONS = prompts.IMAGE_AGENT_INSTRUCTIONS
 
-#: 命中这些词时认为目标是"检索类"，值得走"规划 + 检索"的编排（仅在有知识库时生效）
-_RESEARCH_HINTS = ("搜", "查", "资料", "政策", "规定", "制度", "文档", "知识库", "research")
+#: 命中这些词时认为目标是"检索类"，值得走"规划 + 检索"的编排（仅在有知识库时生效）。
+#: **刻意不含**光秃秃的"查"/"搜"：像"查一下当前时间"这类目标会被误判成检索任务，
+#: 从而进入只有 knowledge_search 的 research 节点、拿不到 current_time。
+#: 判据是"这句话是否在问**文档里的**内容"，所以只收比较具体的领域词。
+_RESEARCH_HINTS = (
+    "检索",
+    "知识库",
+    "资料",
+    "政策",
+    "规定",
+    "制度",
+    "文档",
+    "报销",
+    "流程",
+    "标准",
+    "research",
+)
 
 
 def _looks_like_research(goal: str) -> bool:
@@ -459,6 +474,21 @@ class AgentService:
 
     def _has_knowledge(self) -> bool:
         return self.knowledge_base is not None and self.knowledge_base.has_documents
+
+    def capabilities(self) -> set[str]:
+        """当前服务具备哪些可选能力（评测据此跳过不可用的用例）。
+
+        为什么要显式暴露：没有知识库时把检索类用例判为"失败"，
+        会让人误读成"模型不行"，而真相是"没配这个能力"。
+        """
+        caps: set[str] = set()
+        if self._has_knowledge():
+            caps.add("knowledge")
+        if self._image_provider_factory is not None:
+            caps.add("image")
+        if self._enable_builtin_tools:
+            caps.add("tool")
+        return caps
 
     def _tool_map(self) -> dict[str, Tool]:
         """本次任务可用的工具（名字 → Tool）。单 agent 与编排共用同一份。"""
