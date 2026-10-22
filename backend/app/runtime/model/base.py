@@ -34,6 +34,10 @@ class AgentModel(BaseModel):
     api_key: str | None = None
     display_name: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
+    #: 上下文窗口（token）。用于上下文预算与裁剪。
+    #: 未声明时按 ``token_budget.DEFAULT_CONTEXT_WINDOW`` 保守处理——
+    #: 宁可多裁一点，也不要撞上游的 ``context_length_exceeded``（那会让整个任务失败）。
+    context_window: int | None = None
 
 
 # ---- 多模态内容片段 ----

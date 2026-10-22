@@ -104,6 +104,16 @@
 - 真实网络验证：连接被拒 3 请求/2 重试/6.2s；401 仅 1 请求/146ms；熔断后 0 请求
 - 后端测试 `543 → 589`
 
+**✅ 后续迭代 F 完成：Token 预算**（细节见 `ITERATIONS.md` 2026-10-22）：
+- **按消息组裁剪**：`assistant(tool_calls)` 与其 `tool` 结果是一组，绝不切开（切开上游 400）
+- **system 与最近一轮永不裁**；锚点是最后一条**非空** user（运行时会在末尾追加空的观察占位）
+- **优先压工具结果**（最长且可丢弃），不够再丢最老的中间组
+- `AgentModel.context_window` + 模型窗口表；估算用字符数（2 字符/token）+ 只用 75% 窗口
+- 上游 `context_length_exceeded` → 收紧到一半**只重试一次**
+- 裁剪发 `SYSTEM{event: context_trimmed}`，加严发 `context_overflow_retry`（可回放）
+- 真实 DeepSeek 三段验证：`24161 → 394 → 342` token，每段 API 均接受
+- 后端测试 `589 → 610`
+
 **后续可选增强**（非必须，作为迭代方向）：
 - 流式收尾：`assistant_streaming_tool_call` 默认关（同 tarko）；`first_content_ms` 未进 Trace 聚合
 - 主题 2 上下文窗口与 Token 预算管理 / 主题 3 生产级 HITL / 主题 4 多智能体编排接入产品主链路

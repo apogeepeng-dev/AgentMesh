@@ -23,6 +23,7 @@ from app.runtime.core.runner.stream_adapter import (
 from app.runtime.event.bus import EventStreamProcessor
 from app.runtime.event.events import EventType
 from app.runtime.memory.message_history import MessageHistory
+from app.runtime.memory.token_budget import TokenBudget
 from app.runtime.model.base import AgentModel
 from app.runtime.model.client import ModelClient
 from app.runtime.operator.base import Action, Observation, Operator
@@ -51,6 +52,7 @@ class Agent:
         enable_streaming_tool_call_events: bool = False,
         error_handler: ErrorHandler | None = None,
         hooks: AgentHooks | None = None,
+        token_budget: TokenBudget | None = None,
     ) -> None:
         self.instructions = instructions
         self.model = model
@@ -66,6 +68,9 @@ class Agent:
         self.message_history = MessageHistory(event_stream, max_images_count=max_images_count)
         # 错误分类 + 重试预算 + 熔断（G 迭代）。默认策略即生效，调用方不必配置
         self.error_handler = error_handler or ErrorHandler()
+        # 上下文预算（F 迭代）：按模型声明的窗口裁剪，避免撞 context_length_exceeded
+        self.token_budget = token_budget or TokenBudget.from_model(model)
+        self._overflow_retried = False
         self.hooks = hooks
         # 重试要留痕：否则"这个任务多花了 2 次请求"事后无法解释
         if self.error_handler.on_retry is None:
@@ -86,6 +91,7 @@ class Agent:
         self.controller.start()
         # 每次运行重置重试预算（熔断器状态跨任务保留）
         self.error_handler.reset()
+        self._overflow_retried = False
         self.event_stream.create_event(EventType.AGENT_RUN_START)
         self.event_stream.create_event(EventType.USER_MESSAGE, {"content": user_message})
         await call_hook(
@@ -245,43 +251,95 @@ class Agent:
         重试在这一层做，且有个**关键约束**：``stream_chat`` 返回的是一次性生成器，
         被消费过就不能重放，所以每次尝试都必须**重新创建生成器**——
         不能在循环外建好再重试（那样第二次拿到的是空流，会静默成功并产出空响应）。
+
+        上下文预算也在这里生效：超预算先按组裁剪并在事件流留痕；
+        若上游仍以 ``context_length_exceeded`` 拒绝，则**更狠地裁一次再重试一次**。
         """
         tools = self.tool_manager.get_tools()
         system_prompt = self.engine.prepare_prompt(self.instructions, tools)
-        messages = self.message_history.to_message_history(self.engine, system_prompt)
-        request = self.engine.prepare_request(messages, tools, self._base_params())
 
         # message_id 把流式增量与随后落定的 assistant_message 关联起来，
         # 客户端据此判断"哪些增量属于同一条消息"（对应 tarko 的 messageId）
         message_id = uuid.uuid4().hex
 
-        async def attempt() -> StreamResult:
+        # 每次尝试都用当前的 ratio 重建请求（加严重试会收紧它）
+        request_holder: dict[str, dict[str, Any]] = {}
+
+        def build_request(ratio: float | None) -> None:
+            messages = self.message_history.to_message_history(self.engine, system_prompt)
+            trim = self.token_budget.fit(messages, ratio=ratio)
+            if trim.did_trim:
+                self.event_stream.create_event(
+                    EventType.SYSTEM,
+                    {
+                        "event": "context_trimmed",
+                        "dropped_groups": trim.dropped_groups,
+                        "compressed_tool_results": trim.compressed_tool_results,
+                        "tokens_before": trim.tokens_before,
+                        "tokens_after": trim.tokens_after,
+                        "saved_tokens": trim.saved_tokens,
+                        "limit_tokens": int(
+                            self.token_budget.context_window
+                            * (ratio if ratio is not None else self.token_budget.fill_ratio)
+                        ),
+                    },
+                )
+            request_holder["request"] = self.engine.prepare_request(
+                trim.messages, tools, self._base_params()
+            )
+
+        def attempt() -> Any:
+            request = request_holder["request"]
             if self.stream:
-                return await self.stream_adapter.consume(
+                return self.stream_adapter.consume(
                     self.client.stream_chat(request),
                     self.engine,
                     message_id,
                     # chunk 级中止检查：让"停止"在流式输出中途就能生效
                     should_abort=self.controller.should_abort,
                 )
-            response = await self.client.chat(request)
-            return StreamResult(
-                parsed=self.engine.parse_model_response(response),
-                usage=response.get("usage"),
-            )
+            return self._non_streaming(request)
 
-        result = await self.error_handler.run(
-            attempt,
-            label="model",
-            # 重试只发生在"还没吐字"的情况下：StreamInterrupted 里带了 emitted，
-            # classify 会把它判成 FATAL，所以这里的 allow_retry 仍可为 True
-            allow_retry=True,
-        )
+        build_request(None)
+        try:
+            result = await self.error_handler.run(attempt, label="model", allow_retry=True)
+        except Exception as exc:
+            if not self._can_retry_after_overflow(exc):
+                raise
+            # 上下文超长 → 收紧到 fill_ratio 的一半再试一次（只试一次，避免无限循环）
+            self.event_stream.create_event(
+                EventType.SYSTEM,
+                {
+                    "event": "context_overflow_retry",
+                    "ratio": self.token_budget.fill_ratio / 2,
+                    "error": str(exc)[:200],
+                },
+            )
+            build_request(self.token_budget.fill_ratio / 2)
+            result = await self.error_handler.run(attempt, label="model", allow_retry=False)
 
         self.event_stream.create_event(
             EventType.ASSISTANT_MESSAGE, self._assistant_data(result, message_id)
         )
         return result.parsed
+
+    def _can_retry_after_overflow(self, exc: BaseException) -> bool:
+        """上下文超长时允许"裁剪后重试一次"。已重试过就不再试。"""
+        from app.runtime.core.error_handler import ErrorKind, classify
+
+        if classify(exc) is not ErrorKind.CONTEXT_OVERFLOW:
+            return False
+        if self._overflow_retried:
+            return False
+        self._overflow_retried = True
+        return True
+
+    async def _non_streaming(self, request: dict[str, Any]) -> StreamResult:
+        response = await self.client.chat(request)
+        return StreamResult(
+            parsed=self.engine.parse_model_response(response),
+            usage=response.get("usage"),
+        )
 
     async def _act_on_tools(self, tool_calls: list[ToolCall]) -> None:
         await self.tool_processor.process_tool_calls(tool_calls)

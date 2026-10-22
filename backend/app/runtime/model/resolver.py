@@ -19,6 +19,20 @@ def _api_key_for(provider: str) -> str | None:
     return os.environ.get(f"{provider.upper()}_API_KEY") or os.environ.get("OPENAI_API_KEY")
 
 
+#: 已知模型的上下文窗口（token）。声明出来是为了让上下文预算有据可依，
+#: 而不是靠一个全局默认值去猜。
+CONTEXT_WINDOWS: dict[str, int] = {
+    "deepseek-chat": 64 * 1024,
+    "deepseek-reasoner": 64 * 1024,
+    "gpt-4o": 128 * 1024,
+    "gpt-4o-mini": 128 * 1024,
+}
+
+
+def _window_for(model_id: str) -> int | None:
+    return CONTEXT_WINDOWS.get(model_id)
+
+
 def resolve_model(model_id: str, provider: str | None = None) -> AgentModel:
     """把 model_id 解析成带 base_url/api_key 的 AgentModel。
 
@@ -34,6 +48,7 @@ def resolve_model(model_id: str, provider: str | None = None) -> AgentModel:
             provider=prov.name,
             base_url=prov.base_url,
             api_key=_api_key_for(prov.name),
+            context_window=_window_for(model_id),
         )
     # 没传 provider，按 model_id 反查
     for prov in DEFAULT_MODEL_PROVIDERS.values():
@@ -43,6 +58,7 @@ def resolve_model(model_id: str, provider: str | None = None) -> AgentModel:
                 provider=prov.name,
                 base_url=prov.base_url,
                 api_key=_api_key_for(prov.name),
+                context_window=_window_for(model_id),
             )
     # 都找不到
     known = ", ".join(DEFAULT_MODEL_PROVIDERS)
