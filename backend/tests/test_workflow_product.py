@@ -341,6 +341,36 @@ def test_invalid_workflow_mode_is_rejected_or_ignored() -> None:
     assert isinstance(runner, SingleAgentRunner)
 
 
+def test_direct_node_has_safe_tools() -> None:
+    """回归：`direct` 兜底节点必须有最小安全工具集。
+
+    没有它时，`workflow=force` 下的"现在几点"会被规划成空步骤 → 落到 direct
+    → 无工具可用 → 任务失败（基准里表现为 tool 类任务 SR=0）。
+    """
+    from app.workflows.agents import default_specs
+
+    direct = default_specs()["direct"]
+    assert "current_time" in direct.tools
+    assert "read_workspace_file" in direct.tools
+    # 写文件需要审批，不属于"兜底回答"该干的事
+    assert "write_workspace_file" not in direct.tools
+
+
+def test_direct_agent_receives_tools_via_runtime() -> None:
+    service = AgentService(
+        InMemoryDAOFactory(),
+        client_factory=lambda m: TypeRecordingClient({}, "x", {}),
+        enable_builtin_tools=True,
+        workflow="force",
+    )
+    from app.dao.entities import Task
+
+    runner = service._build_runner(Task(goal="现在几点", model_id="deepseek-chat"))
+    assert isinstance(runner, WorkflowRunner)
+    agent = runner.runtime.create_agent("direct")
+    assert "current_time" in agent.tool_manager.get_tool_names()
+
+
 @pytest.mark.parametrize("mode", ["off", "auto", "force"])
 def test_all_modes_construct_runner(mode: str) -> None:
     service = AgentService(

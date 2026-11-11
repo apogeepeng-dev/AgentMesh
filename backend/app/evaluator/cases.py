@@ -50,7 +50,8 @@ class EvalCase:
     """一条评测用例。"""
 
     id: str
-    category: str  # qa | knowledge | tool | image | control
+    #: qa | retrieval | tool | irrelevance | multi_step | multimodal | robustness | control
+    category: str
     goal: str
     expect: Expectation = field(default_factory=Expectation)
     #: 该用例依赖哪些能力（knowledge / image / tool）。不可用时**跳过并记账**，
@@ -58,6 +59,18 @@ class EvalCase:
     requires: tuple[str, ...] = ()
     #: 备注（报告里展示，便于别人知道这条在测什么）
     note: str = ""
+    #: ---- 论文口径所需字段 ----
+    #: 难度分档：easy / medium / hard。分档报通过率，避免拿 smoke 充成绩。
+    difficulty: str = "medium"
+    #: 这条用例**应当**调用哪些工具（Oracle 轨迹）。用于工具 F1 与轨迹效率。
+    expected_tools: tuple[str, ...] = ()
+    #: 完成该任务的**最优步数**（assistant 轮数）。用于 step efficiency = optimal/actual。
+    #: 必须由人工按"理想轨迹"给定，不能拍脑袋——它直接决定效率分。
+    optimal_steps: int | None = None
+    #: 故障注入：rate_limit | fatal_401 | stream_interrupt | context_overflow。
+    #: 用于验证 ErrorHandler 的重试/不重试边界（G 迭代），
+    #: 以及 Token 预算的"溢出后加严重试"（F 迭代）。
+    fault: str | None = None
 
 
 def builtin_cases() -> list[EvalCase]:

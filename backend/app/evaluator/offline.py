@@ -21,6 +21,7 @@ from app.runtime.model.client import ModelClient
 _ARGUMENTS: dict[str, dict[str, Any]] = {
     "current_time": {},
     "knowledge_search": {"query": "离线自测查询"},
+    "read_workspace_file": {"path": "demo_note.txt"},
 }
 
 
@@ -47,22 +48,40 @@ def _tool_call(name: str, name_index: int) -> dict[str, Any]:
     }
 
 
-def _content(text: str, finish_reason: str | None = None) -> dict[str, Any]:
-    return {
+def _content(
+    text: str,
+    finish_reason: str | None = None,
+    *,
+    usage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    chunk: dict[str, Any] = {
         "choices": [
             {"index": 0, "delta": {"content": text}, "finish_reason": finish_reason}
         ]
     }
+    if usage is not None:
+        # 流式下 usage 只在最后一个 chunk 出现。离线也带上它，
+        # 这样指标管道的"prompt/completion 分开统计"能被真实验证到，
+        # 而不是永远显示 0。
+        chunk["usage"] = usage
+    return chunk
 
 
 def answer_for(case: EvalCase) -> str:
     """给这条用例编一个"满足期望"的答案。
 
-    直接拼 `must_contain`，并**避开** `must_not_contain`——离线模式的目的是
-    验证"框架能正确识别通过"，答案内容不需要像人写的。
+    直接拼 ``must_contain``（以及 ``must_contain_any`` 的第一项），并**避开**
+    ``must_not_contain``——离线模式的目的是验证"框架能正确识别通过"，
+    答案内容不需要像人写的。
     """
-    facts = "，".join(case.expect.must_contain) if case.expect.must_contain else "已完成"
-    answer = f"（离线自测）{facts}。"
+    facts = list(case.expect.must_contain)
+    # OR 组：如果已有的事实没覆盖它，补第一个选项（"模型选择了这种说法"）
+    if case.expect.must_contain_any:
+        joined = "".join(facts).lower()
+        if not any(token.lower() in joined for token in case.expect.must_contain_any):
+            facts.append(case.expect.must_contain_any[0])
+    text = "，".join(facts) if facts else "已完成"
+    answer = f"（离线自测）{text}。"
     for forbidden in case.expect.must_not_contain:
         answer = answer.replace(forbidden, "")
     return answer
@@ -85,17 +104,29 @@ def scripted_responses(case: EvalCase) -> list[dict[str, Any]]:
     for index, tool_name in enumerate(case.expect.must_call_tools):
         responses.append(_tool_call(tool_name, index))
 
+    # usage 挂在**带正文**的那一片上：脚本是"一次调用消费一片"，
+    # 若把 usage 放在末尾的空 stop 片，模型答完就结束、那一片永远不会被读到，
+    # 指标里 token 就会一直是 0（第一版就这么错了）。
+    usage = {"prompt_tokens": 640, "completion_tokens": 96, "total_tokens": 736}
     if "image" in case.requires:
         responses.append(
             _content(
-                json.dumps({"action_type": "finished", "answer": answer_for(case)})
+                json.dumps({"action_type": "finished", "answer": answer_for(case)}),
+                usage=usage,
             )
         )
     else:
-        responses.append(_content(answer_for(case)))
+        responses.append(_content(answer_for(case), usage=usage))
 
-    # 末尾补一个 finish_reason，模拟真实流式的收尾分片
-    responses.append(_content("", "stop"))
+    # 末尾补一个 finish_reason，模拟真实流式的收尾分片；顺带带上 usage，
+    # 让离线也能验证 token 的 prompt/completion 拆分统计
+    responses.append(
+        _content(
+            "",
+            "stop",
+            usage={"prompt_tokens": 640, "completion_tokens": 96, "total_tokens": 736},
+        )
+    )
     return responses
 
 

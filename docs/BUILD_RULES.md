@@ -114,6 +114,18 @@
 - 真实 DeepSeek 三段验证：`24161 → 394 → 342` token，每段 API 均接受
 - 后端测试 `589 → 610`
 
+**✅ 后续迭代 I 完成：AgentBench（论文口径指标 + 单/多 Agent 消融）**（细节见 `ITERATIONS.md` 2026-11-11）：
+- 指标对齐论文通用口径：**SR / pass@1 / pass^k（τ-bench）/ Tool P-R-F1（BFCL）/
+  irrelevance detection（BFCL）/ step efficiency / cost-per-task / cost-per-success / p50-p95**
+- **21 条任务 × 8 类 × 3 档难度**，每条带 Oracle 轨迹（`expected_tools` + `optimal_steps`）
+- 每条跑 **3 次**才能算 pass^k 与 reliability gap；延迟用**墙钟**（trace 聚合不可信）
+- 4 种故障注入（429 / 401 / 流式中断 / 上下文超长）——让 G/F 的能力有证据
+- **消融实测**：单 Agent SR 0.9206 / pass^3 0.9048 vs 多 Agent 0.8571 / 0.7619；
+  multi_step **+22.3pt**，但 p95 **+71.5%**、可靠性更差（gap 0.095 vs 0）
+- 消融挖出产品缺陷：`direct` 节点没注册工具 → force 下工具任务 SR=0 → 修复后 0.833
+- 任务集**变异自检**：每条断言逐项破坏，必须能判失败（防"装饰性断言"）
+- 后端测试 `610 → 705 passed`（另 56 条参数化跳过）
+
 **后续可选增强**（非必须，作为迭代方向）：
 - 流式收尾：`assistant_streaming_tool_call` 默认关（同 tarko）；`first_content_ms` 未进 Trace 聚合
 - 主题 2 上下文窗口与 Token 预算管理 / 主题 3 生产级 HITL / 主题 4 多智能体编排接入产品主链路

@@ -35,7 +35,7 @@ flowchart TD
 - **RAG 检索链路（已接入 Agent）**：文档解析 → 结构感知切块 → bge-m3 嵌入 → BM25+稠密 RRF 混合检索 → 可选 cross-encoder 重排。带 234 条真实标注的四臂消融（R@5 0.838 → **0.949**）。`AGENTMESH_KNOWLEDGE=on` 后 Agent 自主调用 `knowledge_search`，工具返回带 `《文档》 › 章节（页）` 溯源，答案可标注引用。**重排默认关闭**：实测混合检索 231ms、加 CPU 重排变成 15.6s（67×），而小语料下答案没有差异。
 - **Observability**：全链路 Trace + Token/Cost/Latency + SSE 实时回放 + 断线重连（推流与回放共用同一套 seq）。
 - **HITL / 安全**：高危工具（如写文件）触发审批——Agent **真的挂起**，批准后从断点继续同一次调用；拒绝只拦该工具、模型收错误改道（任务不失败）；超时与任务中止都会收敛；每次决策留可回放的审计事件。另有 JWT/RBAC、限流。
-- **工程化**：Docker Compose 一键部署 + Agent 评测套件（四维判分：状态/事实/工具行为/步数，真实 DeepSeek 8/8 通过，$0.000186/用例）+ 错误处理内核（四类错误分类、流式已输出不重试、总重试预算、单进程熔断）+ 上下文预算（按消息组裁剪，真实 API 验证 24161→394→342 token）。
+- **工程化**：Docker Compose 一键部署 + **AgentBench**（21 条 × 3 次 × 2 配置；SR / pass@1 / pass^k / Tool-F1 / irrelevance detection / 步数效率 / cost-per-success / p95；单 Agent SR 0.9206 vs 多 Agent 0.8571，但多 Agent 在 multi-step 上 +22.3pt）+ 错误处理内核（四类错误分类、流式已输出不重试、总重试预算、单进程熔断）+ 上下文预算（按消息组裁剪，真实 API 验证 24161→394→342 token）。
 
 ## 目录结构
 

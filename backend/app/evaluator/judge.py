@@ -35,6 +35,9 @@ class CaseRun:
     has_image: bool = False
     latency_ms: float | None = None
     tokens: int = 0
+    #: prompt / completion 分开记：agent 成本由 prompt 主导，合成一个数看不出问题
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     cost: float = 0.0
     #: 运行失败时的异常信息（有值即视为运行失败）
     error: str | None = None
@@ -52,6 +55,8 @@ class CaseVerdict:
     #: 工具调用命中情况
     missing_tools: list[str] = field(default_factory=list)
     unexpected_tools: list[str] = field(default_factory=list)
+    #: 实际调用过的工具名（按序）——报告里要能看出"到底调了什么"
+    tools: list[str] = field(default_factory=list)
     tool_precision: float | None = None
     tool_recall: float | None = None
     steps: int = 0
@@ -62,6 +67,8 @@ class CaseVerdict:
     #: 资源指标也从运行时带过来，交给 aggregate 汇总（否则报告里 token/成本恒为 0）
     latency_ms: float | None = None
     tokens: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     cost: float = 0.0
 
     @property
@@ -123,7 +130,8 @@ def judge(run: CaseRun) -> CaseVerdict:
         failures.append(f"状态不符：期望 {expect.expect_status}，实际 {run.status}")
 
     # 3) 答案为空
-    if not answer.strip():
+    #    预期失败的任务（robustness 里注入 401/流式中断）本来就没有答案，不算问题
+    if not answer.strip() and expect.expect_status != "error":
         failures.append("答案为空")
 
     # 4) 事实命中
@@ -158,9 +166,11 @@ def judge(run: CaseRun) -> CaseVerdict:
     if expect.require_image and not run.has_image:
         failures.append("缺少产物：没有生成图片")
 
-    expected_tools = list(expect.must_call_tools)
+    # Oracle 轨迹优先用 case.expected_tools（论文口径的"应该调哪些"），
+    # 回退到 must_call_tools（老用例只写了后者）
+    expected_tools = list(run.case.expected_tools) or list(expect.must_call_tools)
     precision, recall = tool_scores(actual_tools, expected_tools)
-    missing = [name for name in expect.must_call_tools if name not in actual_tools]
+    missing = [name for name in expected_tools if name not in actual_tools]
     unexpected = [name for name in expect.must_not_call_tools if name in actual_tools]
 
     return CaseVerdict(
@@ -170,6 +180,7 @@ def judge(run: CaseRun) -> CaseVerdict:
         failures=failures,
         missing_tools=missing,
         unexpected_tools=unexpected,
+        tools=list(actual_tools),
         tool_precision=precision,
         tool_recall=recall,
         steps=run.steps,
@@ -178,5 +189,7 @@ def judge(run: CaseRun) -> CaseVerdict:
         has_image=run.has_image,
         latency_ms=run.latency_ms,
         tokens=run.tokens,
+        prompt_tokens=run.prompt_tokens,
+        completion_tokens=run.completion_tokens,
         cost=run.cost,
     )

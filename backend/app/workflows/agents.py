@@ -123,6 +123,12 @@ def default_specs() -> dict[str, AgentSpec]:
             name="direct",
             instructions=DEFAULT_INSTRUCTIONS,
             result_key="direct_result",
+            # 兜底节点必须能回答**单步工具问题**（"现在几点""读一下文件"）。
+            # 只放只读、无副作用的工具：写文件需要审批，属于另一个步骤该做的事。
+            # 不加这一条的后果（实测过）：`AGENTMESH_WORKFLOW=force` 下
+            # "现在几点"被规划成空步骤 → 落到 direct → 没有任何工具 → 任务失败，
+            # 于是多智能体在单步工具任务上是**结构性**劣势，而不是架构取舍。
+            tools=("current_time", "read_workspace_file"),
         ),
     }
 

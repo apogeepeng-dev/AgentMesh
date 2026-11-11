@@ -94,6 +94,8 @@ async def run_case(case: EvalCase, service: AgentService) -> CaseRun:
         tokens=(
             trace.total_prompt_tokens + trace.total_completion_tokens if trace else 0
         ),
+        prompt_tokens=trace.total_prompt_tokens if trace else 0,
+        completion_tokens=trace.total_completion_tokens if trace else 0,
         cost=trace.total_cost if trace else 0.0,
     )
 
