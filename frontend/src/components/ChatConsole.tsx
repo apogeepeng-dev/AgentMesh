@@ -1,5 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Message } from '../lib/sse'
+import { useStickToBottom } from '../lib/useStickToBottom'
+import MarkdownMessage from './MarkdownMessage'
 
 interface Props {
   messages: Message[]
@@ -12,6 +14,8 @@ interface Props {
 
 export default function ChatConsole({ messages, onSend, onStop, running }: Props) {
   const [input, setInput] = useState('')
+  const chatRef = useRef<HTMLDivElement>(null)
+  const { stuck, scrollToBottom } = useStickToBottom(chatRef, messages)
 
   function submit() {
     const goal = input.trim()
@@ -23,8 +27,9 @@ export default function ChatConsole({ messages, onSend, onStop, running }: Props
   return (
     <>
       <div className="panel-title">Chat Console</div>
-      <div className="chat">
-        {messages.map((m, i) => {
+      <div className="scroll-wrap">
+        <div className="chat" ref={chatRef}>
+          {messages.map((m, i) => {
           // 状态条：工具执行中的进度反馈（如"正在生成图片…"）
           if (m.role === 'status') {
             return (
@@ -40,17 +45,27 @@ export default function ChatConsole({ messages, onSend, onStop, running }: Props
           if (m.image) {
             return (
               <div key={i} className="msg assistant">
-                {m.content && <div style={{ marginBottom: 6 }}>{m.content}</div>}
+                {m.content && (
+                  <div style={{ marginBottom: 6 }}>
+                    <MarkdownMessage content={m.content} />
+                  </div>
+                )}
                 <img src={m.image} alt="生成结果" className="chat-image" />
               </div>
             )
           }
           return (
             <div key={i} className={`msg ${m.role}${m.streaming ? ' streaming' : ''}`}>
-              {m.content}
+              <MarkdownMessage content={m.content} />
             </div>
           )
-        })}
+          })}
+        </div>
+        {!stuck && (
+          <button className="scroll-bottom" onClick={scrollToBottom}>
+            ↓ 回到最新
+          </button>
+        )}
       </div>
       <div className="input-row">
         <input

@@ -57,7 +57,7 @@ async def run_task(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-
+# POST /api/tasks/{id}/stop → AgentSession.abort() → controller.abort()
 @router.post("/{task_id}/stop", response_model=Task, status_code=202)
 async def stop_task(
     task_id: str,

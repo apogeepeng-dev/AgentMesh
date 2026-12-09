@@ -32,6 +32,27 @@ class MessageHistory:
 
         screenshot_ids = self._latest_screenshot_ids()
         for event in self._event_stream.get_events():
+            if event.type == EventType.SYSTEM:
+                # 摘要压缩事件带一份“摘要 + 近期消息”的快照。看到它就重置历史，
+                # 否则下一轮会从事件流重建出被压缩掉的旧消息，压缩等于没做。
+                if event.data.get("event") == "context_compacted":
+                    messages = (
+                        [{"role": "system", "content": system_prompt}]
+                        if system_prompt
+                        else []
+                    )
+                    snapshot = event.data.get("messages")
+                    if isinstance(snapshot, list):
+                        messages.extend(snapshot)
+                    elif event.data.get("summary"):
+                        messages.append(
+                            {
+                                "role": "system",
+                                "content": "Summary of earlier conversation (compacted):\n"
+                                + str(event.data["summary"]),
+                            }
+                        )
+                continue
             if event.type == EventType.USER_MESSAGE:
                 messages.append({"role": "user", "content": event.data.get("content", "")})
             elif event.type == EventType.ASSISTANT_MESSAGE:

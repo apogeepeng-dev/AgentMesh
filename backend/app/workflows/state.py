@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TypedDict
 
 
+# 是整张图共享的"数据总线"，用 Python 的 TypedDict 定义，所有节点读它
 class WorkflowState(TypedDict, total=False):
     """多 Agent 编排的共享状态（跨节点传递）。
 
@@ -29,6 +30,15 @@ class WorkflowState(TypedDict, total=False):
     plan_reason: str  # planner 给出的理由（可观测/可归因）
     plan_degraded: bool  # planner 输出无法解析、已退回关键词规则
     dropped_steps: list[str]  # 因能力不可用被裁掉的步骤（如实记录，不假装执行）
+
+    # ---- 动态编排（supervisor）----
+    completed_steps: list[dict]  # 已执行步骤及结果摘要（supervisor 的输入）
+    last_step_ok: bool  # 上一步是否产出了有效结果
+    replan_count: int  # 已重规划次数（上限防死循环）
+    supervisor_action: str  # 上一次决策：continue / replan / finish
+    supervisor_reason: str
+    needs_critic: bool  # image 刚执行完，等待 critic
+    did_image: bool  # 本次任务是否执行过 image（finalize/路由用）
 
     # ---- 各 agent 结果 ----
     plan: list[str]  # 兼容旧字段：等价于 plan_steps

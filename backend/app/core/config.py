@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     # off（默认）：不启用。bge-m3 权重约 2.2GB，默认开启会让首次请求卡住
     # auto：依赖装了就启用，没装静默降级
     # on：必须启用，依赖缺失直接报错（fail fast，而不是悄悄"检索不到"）
-    knowledge: str = "off"
+    knowledge: str = "on"
     knowledge_collection: str = "agentmesh_knowledge"
     # 重排默认关闭：实测 CPU 上 bge-reranker-v2-m3 单次查询 +15.6s（231ms → 15567ms），
     # 对交互式对话不可接受；且小知识库下重排对答案没有可测收益。
@@ -94,6 +94,52 @@ class Settings(BaseSettings):
     # ---- 多智能体编排 ----
     # off：只走单 Agent（最省）；auto：按任务特征选路；force：总是走编排图
     workflow: str = "auto"
+    # 动态编排：off（静态计划）/ adaptive（计划走完或步骤失败时调 supervisor）/
+    # always（每步后都调 supervisor）
+    workflow_dynamic: str = "off"
+    workflow_max_steps: int = 8
+    workflow_max_replans: int = 2
+
+    # ---- 子 Agent delegation ----
+    # 打开后单 Agent 获得 delegate_task / delegate_parallel 工具，可运行时派生子 Agent
+    delegation: bool = False
+    delegation_max_subagents: int = 4
+    delegation_max_parallel: int = 3
+    subagent_max_iterations: int = 8
+    # 子 Agent 默认跟随父任务模型；可单独指定
+    subagent_model: str | None = None
+    # 复杂任务（多交付物）若主 Agent 想直接作答，强制提醒它先 delegation
+    delegation_force_complex: bool = True
+
+    # ---- MCP 产品化 ----
+    # 总开关：关闭时完全不连接任何 MCP server（默认）
+    mcp_enabled: bool = False
+    # 配置文件路径：支持 .mcp.json（Claude Code 风格）或 YAML
+    mcp_config_path: str | None = None
+    # 内联 JSON（优先级高于配置文件）：[{"name":"echo","command":"python",...}]
+    mcp_servers: str | None = None
+
+    # ---- Skill 装载 ----
+    # 打开后扫描 skills_dir 下的 <name>/SKILL.md，按需通过 load_skill 装载
+    skills: bool = False
+    # 缺省 backend/skills
+    skills_dir: str | None = None
+
+    # ---- 长期记忆 ----
+    # 打开后启用 remember/recall 工具，并在任务开始时按 goal 召回记忆注入 prompt
+    memory: bool = False
+    # 缺省 backend/data/memory.db
+    memory_db_path: str | None = None
+
+    # ---- 上下文压缩 ----
+    # true：超预算时先让模型把早期轮次摘要成工作记忆，再走确定性裁剪；
+    # false：只用确定性裁剪（默认，零额外模型调用）
+    context_compaction: bool = False
+    # 摘要最大字符数
+    context_compaction_max_chars: int = 2000
+    # 仅用于验证/测试：覆盖模型上下文窗口（token）。None = 用模型声明值。
+    # 例如设为 1200，几条长消息就能在 Trace 里看到 context_compacted 事件。
+    context_window_override: int | None = None
 
 
 @lru_cache

@@ -17,6 +17,17 @@ function run(events: TraceEvent[], state: ChatState = initialChatState): ChatSta
   return reduceChatEvents(state, events)
 }
 
+describe('delegation 守卫', () => {
+  it('delegation_required 会移除被丢弃的直接回答', () => {
+    const state = run([
+      ev('assistant_streaming_message', { content: '直接回答', message_id: 'm1' }),
+      ev('assistant_message', { content: '直接回答', message_id: 'm1' }),
+      ev('system', { event: 'delegation_required', message_id: 'm1' }),
+    ])
+    expect(state.messages).toHaveLength(0)
+  })
+})
+
 describe('流式增量 → 打字机', () => {
   it('同一 message_id 的增量累加到同一条消息上', () => {
     const state = run([

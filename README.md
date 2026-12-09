@@ -30,7 +30,12 @@ flowchart TD
 - **自研 Agent Runtime**：依赖倒置 + 组合根 + 状态机 + 事件流单一事实源，参考 UI-TARS `tarko` 框架设计，可用 mock 全量单测（403 个后端测试 + 前端 33 个）。
 - **token 级流式**：`stream_chat` 契约（非流式后端自动退化为单 chunk，**一条代码路径**）+ `StreamAdapter` 增量事件 + TTFT/TTLT 双口径。真实 DeepSeek 实测：用户看到第一个字 **624–801ms**（非流式 1289–1492ms）。
 - **LangGraph 多智能体编排**：Supervisor 路由 + Critic-refine 自动迭代收敛（有上限防死循环）。
-- **MCP 统一工具接入**：多 transport（stdio 已实现，SSE/HTTP 后置）、权限白名单、高危审批、调用追踪。
+- **MCP 统一工具接入（已产品化）**：stdio / SSE / Streamable HTTP 三种 transport；支持 Claude Code 风格 `.mcp.json` 或 YAML 配置；工具统一命名 `mcp__server__tool`；工具有 allow/deny 白名单、远程工具默认人工审批；`/api/mcp/servers` 可查看连接状态与工具列表。
+- **Skill 渐进式装载**：扫描 `backend/skills/<name>/SKILL.md`，system prompt 只放 name + description；模型按需调用 `load_skill` 取回完整指令，并动态激活 `allowed-tools`。与 Claude Code Skills 的目录/frontmatter 语义对齐。
+- **长期记忆**：`remember` / `recall` 工具 + 任务开始时按 goal 自动召回；会话隔离/全局作用域、重要度+新近度+关键词打分、SQLite 跨进程持久化、`/api/memories` 管理接口。
+- **上下文压缩升级**：在确定性按组裁剪之上增加 LLM 摘要压缩（保留 system、最近一轮与工具调用组）；摘要以事件快照持久化，后续轮次不会重建旧历史；失败自动回退裁剪。
+- **动态编排**：`AGENTMESH_WORKFLOW_DYNAMIC=adaptive|always` 启用 supervisor；计划走完或步骤失败时可 replan，`max_steps` / `max_replans` 双上限防死循环，决策进 `plan_update` 事件可回放。
+- **动态子 Agent（Delegation）**：主 Agent 可通过 `delegate_task` / `delegate_parallel` 按需派生子 Agent（architect / coder / tester / reviewer / researcher / general）；子 Agent 有独立上下文、工具白名单、模型与会话，支持依赖 DAG、并发上限、数量上限与中止传播；Trace 以可折叠 `subagent` 卡聚合子 Agent 的工具/思考过程。
 - **多模态**：VLM 图像理解/生成 + Critic 视觉自检闭环（含无 VLM 时的像素级启发式评审）。
 - **RAG 检索链路（已接入 Agent）**：文档解析 → 结构感知切块 → bge-m3 嵌入 → BM25+稠密 RRF 混合检索 → 可选 cross-encoder 重排。带 234 条真实标注的四臂消融（R@5 0.838 → **0.949**）。`AGENTMESH_KNOWLEDGE=on` 后 Agent 自主调用 `knowledge_search`，工具返回带 `《文档》 › 章节（页）` 溯源，答案可标注引用。**重排默认关闭**：实测混合检索 231ms、加 CPU 重排变成 15.6s（67×），而小语料下答案没有差异。
 - **Observability**：全链路 Trace + Token/Cost/Latency + SSE 实时回放 + 断线重连（推流与回放共用同一套 seq）。
@@ -42,6 +47,8 @@ flowchart TD
 ```
 AgentMesh/
 ├── backend/          # Python + FastAPI（Runtime / workflows / dao / services / api / auth / observability / evaluator）
+│   ├── skills/       # <name>/SKILL.md 渐进式指令包（knowledge-research / workspace-file-writer）
+│   └── data/         # SQLite / 长期记忆等本地持久化
 ├── frontend/         # React + TypeScript + Vite（Chat + Trace + 审批 + 图预览）
 ├── mcp-servers/      # 内置 MCP Server（echo，扩展 search/filesystem…）
 ├── docker-compose.yml
@@ -178,6 +185,19 @@ cd backend && .venv/Scripts/python -m scripts.demo_stream
   是 `delta={'content': '', 'role': 'assistant'}`（content 为空串），真正的第一个 token 在第 2 个 chunk。
 - 整段到齐：流式 1363–1659 ms vs 非流式 1289–1492 ms，**流式略慢**（SSE 往返开销），这是取舍。
 - 一致性：4 次运行「流式增量拼接 == 落定正文」均为 True（否则前端会打完字又被替换）。
+
+### 7. MCP / Skill / 长期记忆 / 上下文压缩 / 动态编排
+
+| 能力 | 环境变量 | 说明 |
+|---|---|---|
+| MCP | `AGENTMESH_MCP_ENABLED=true` + `AGENTMESH_MCP_CONFIG_PATH=./mcp.json` | 支持 `.mcp.json`（`mcpServers`）或 YAML；也接受 `AGENTMESH_MCP_SERVERS` 内联 JSON |
+| Skill | `AGENTMESH_SKILLS=true` | 扫描 `backend/skills/`；模型先看到目录，再按需 `load_skill` |
+| 长期记忆 | `AGENTMESH_MEMORY=true` | 默认 SQLite：`backend/data/memory.db`；`remember`/`recall` 工具 + 启动召回 |
+| 上下文摘要压缩 | `AGENTMESH_CONTEXT_COMPACTION=true` | 超预算时先 LLM 摘要，再确定性裁剪；失败自动回退 |
+| 动态编排 | `AGENTMESH_WORKFLOW_DYNAMIC=adaptive|always` | adaptive：计划走完/失败时 supervisor；always：每步后都复核 |
+| 动态子 Agent | `AGENTMESH_DELEGATION=true` | 主 Agent 按需调用 `delegate_task` / `delegate_parallel`；支持 DAG 与并发上限 |
+
+管理接口：`/api/mcp/servers`、`/api/skills`、`/api/memories`。所有开关默认关闭，保持原有行为与零额外模型调用。
 
 ## 三大 Demo
 

@@ -83,13 +83,18 @@ def estimate_tokens(
     return int(total_chars / chars_per_token) + 4 * len(messages)
 
 
-def message_groups(messages: list[dict[str, Any]]) -> list[list[int]]:
+def message_groups(
+    messages: list[dict[str, Any]], *, tool_role: str = "tool"
+) -> list[list[int]]:
     """把消息切成**不可分割的组**（下标列表）。
 
     - ``assistant`` 带 ``tool_calls`` 时，它与其后连续的 ``tool`` 消息是一组；
     - 其余消息各自成组。
 
-    这条规则就是"不切断工具调用与结果"的实现。
+    这条规则就是"不切断工具调用与结果"的实现。``tool_role`` 用于兼容
+    非 native 引擎：prompt_engineering / structured_outputs 把工具结果写成
+    ``role="user"``，但它们在历史里没有 ``tool_calls``，无法可靠配对，
+    因此不做跨消息分组（至少不会拆坏协议）。
     """
     groups: list[list[int]] = []
     index = 0
@@ -100,15 +105,63 @@ def message_groups(messages: list[dict[str, Any]]) -> list[list[int]]:
         if role == "assistant" and message.get("tool_calls"):
             group = [index]
             cursor = index + 1
-            while cursor < total and messages[cursor].get("role") == "tool":
+            while cursor < total and messages[cursor].get("role") == tool_role:
                 group.append(cursor)
                 cursor += 1
             groups.append(group)
             index = cursor
             continue
+        if role == "assistant" and tool_role != "tool":
+            # 文本协议（prompt_engineering / structured_outputs）没有 tool_calls
+            # 字段，但工具结果会以 "Tool `x` result: ..." 的 user 消息紧随其后。
+            # 把它们视为一组，避免摘要时只删掉调用、留下结果。
+            group = [index]
+            cursor = index + 1
+            while cursor < total and _is_tool_result(
+                messages[cursor], tool_role=tool_role
+            ):
+                group.append(cursor)
+                cursor += 1
+            if len(group) > 1:
+                groups.append(group)
+                index = cursor
+                continue
         groups.append([index])
         index += 1
     return groups
+
+
+def protected_indices(messages: list[dict[str, Any]]) -> set[int]:
+    """永不裁剪的下标：所有 system + 最近一条**非空** user 及其之后的消息。
+
+    锚点要求“非空”是踩出来的：运行时会把空文本 observation 作为最后一条
+    ``role=user`` 追加，如果按“最后一条 user”保护，真正的问题反而会被裁掉。
+    """
+    protected = {
+        index for index, message in enumerate(messages) if message.get("role") == "system"
+    }
+    tail_start = len(messages) - 1  # 兜底：至少保住最后一条
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.get("role") == "user" and _content_text(message.get("content")).strip():
+            tail_start = index
+            break
+    protected.update(range(tail_start, len(messages)))
+    return protected
+
+
+def _is_tool_result(message: dict[str, Any], *, tool_role: str) -> bool:
+    """判断一条消息是否是工具结果（覆盖 native 与文本协议两种历史形态）。"""
+    role = message.get("role")
+    if tool_role == "tool":
+        return role == "tool"
+    if role != "user":
+        return False
+    # prompt_engineering / structured_outputs 的历史形态：
+    #   Tool `knowledge_search` result: {...}
+    # 不能把所有 role=user 都当工具结果——普通用户消息会因此被错误合并/压缩。
+    text = _content_text(message.get("content")).lstrip()
+    return text.startswith("Tool `") and "` result:" in text[:200]
 
 
 @dataclass
@@ -163,10 +216,13 @@ class TokenBudget:
         messages: list[dict[str, Any]],
         *,
         ratio: float | None = None,
+        tool_role: str = "tool",
     ) -> TrimResult:
         """把消息列表裁到预算内。
 
         ``ratio`` 可临时收紧（用于上下文超长后的**加严重试**）。
+        ``tool_role`` 由调用方按 ToolCallEngine 传入：native 是 ``"tool"``，
+        prompt/structured 是 ``"user"``。这样工具结果压缩不再只对 native 生效。
         """
         effective_ratio = self.fill_ratio if ratio is None else ratio
         limit = int(self.context_window * effective_ratio)
@@ -177,27 +233,14 @@ class TokenBudget:
             return result
 
         # ---- 1) 找出受保护的消息：所有 system + 最近一轮（从最后一条**非空** user 起）----
-        #
-        # 为什么锚点要"非空"：运行时会把环境观察（如空文本 observation）也作为
-        # ``role=user`` 追加在最后。如果按"最后一条 user"保护，保护到的会是一个
-        # 空占位，真正的问题反而可能被裁掉（实测踩到：模型收到的最后一条 user 是空串）。
-        protected: set[int] = {
-            index for index, message in enumerate(messages) if message.get("role") == "system"
-        }
-        tail_start = len(messages) - 1  # 兜底：至少保住最后一条
-        for index in range(len(messages) - 1, -1, -1):
-            message = messages[index]
-            if message.get("role") == "user" and _content_text(message.get("content")).strip():
-                tail_start = index
-                break
-        protected.update(range(tail_start, len(messages)))
+        protected = protected_indices(messages)
 
         working = [dict(message) for message in messages]
         compressed = 0
 
         # ---- 2) 优先压缩工具结果（最长且可丢弃）----
         for index in range(len(working)):
-            if working[index].get("role") != "tool":
+            if not _is_tool_result(working[index], tool_role=tool_role):
                 continue
             text = _content_text(working[index].get("content"))
             if len(text) <= self.tool_result_keep_chars:
@@ -221,7 +264,7 @@ class TokenBudget:
             return result
 
         # ---- 3) 还不够：从最老的中间组开始丢（按组丢，绝不拆组）----
-        groups = message_groups(working)
+        groups = message_groups(working, tool_role=tool_role)
         # 受保护的组：含 system 或含最近 user 的组
         protected_groups = {
             group_index

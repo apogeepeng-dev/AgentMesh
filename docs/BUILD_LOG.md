@@ -18,3 +18,5 @@
 | Phase 12 Docker/Deploy | ✅ 完成 | `5fc3a92` | 前后端 Dockerfile + compose（api/frontend/pg/redis）+ nginx SSE 反代 + 健康检查；compose config 通过（build 需 Docker Desktop） |
 | Phase 13 Evaluation | ✅ 完成 | `1a1eabe` | 评估集 + compute_metrics + JSON 报告 + runner + Trace.success；指标从 Trace 派生（131 测试） |
 | Phase 14 优化与展示 | ✅ 完成 | `de2a6c4` | README 架构图 + 简历/QA 素材 + 3 个可运行 Demo（图像自检/RAG/HITL） |
+| Phase 15 Agent 能力补齐 | ✅ 完成 | — | MCP 产品化（stdio/SSE/HTTP + `.mcp.json` + 状态 API）；Skill 渐进式装载；长期记忆（SQLite + remember/recall + 召回注入）；LLM 摘要压缩（事件快照持久化）；动态编排 supervisor（max_steps/max_replans）；738 后端测试通过 |
+| Phase 16 动态子 Agent | ✅ 完成 | — | 主 Agent 按需 delegation；SubagentRunner + 隔离事件桥 + `delegate_task`/`delegate_parallel`（依赖 DAG、并发/数量/中止上限）；workflow 的 research/direct 节点可 delegation；Trace 聚合可折叠 subagent 卡；747 后端测试通过 |

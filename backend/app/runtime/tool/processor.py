@@ -105,4 +105,7 @@ class ToolProcessor:
             "name": result.name,
             "result": result.result,
             "error": result.error,
+            # Trace 用它做“工具耗时/成功状态”卡片；原来这两个字段被丢掉了
+            "ok": result.error is None,
+            "execution_time_ms": result.execution_time_ms,
         }

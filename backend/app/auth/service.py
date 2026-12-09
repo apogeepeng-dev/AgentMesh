@@ -1,4 +1,7 @@
-"""认证服务（注册/登录/鉴权，对应 PROJECT_PLAN §15）。"""
+"""认证服务（注册/登录/鉴权，对应 PROJECT_PLAN §15）。
+它是认证体系里"业务逻辑"和"安全原语"之间的那一层——上层 HTTP 接口
+（注册/登录/刷新端点）只调它，不直接碰 bcrypt 或 PyJWT
+"""
 
 from __future__ import annotations
 

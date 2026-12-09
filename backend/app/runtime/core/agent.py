@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import functools
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from app.runtime.action.parser import parse_action
 from app.runtime.core.error_handler import ErrorHandler
 from app.runtime.core.execution_controller import AgentStatus, ExecutionController
 from app.runtime.core.hooks import AgentHooks, call_hook
+from app.runtime.core.observable_hooks import build_observable_hooks
 from app.runtime.core.runner.stream_adapter import (
     StreamAdapter,
     StreamInterrupted,
@@ -22,16 +24,25 @@ from app.runtime.core.runner.stream_adapter import (
 )
 from app.runtime.event.bus import EventStreamProcessor
 from app.runtime.event.events import EventType
+from app.runtime.memory.compactor import SummaryCompactor
 from app.runtime.memory.message_history import MessageHistory
 from app.runtime.memory.token_budget import TokenBudget
 from app.runtime.model.base import AgentModel
 from app.runtime.model.client import ModelClient
 from app.runtime.operator.base import Action, Observation, Operator
+from app.runtime.skill.manager import SkillManager
 from app.runtime.tool.base import ToolCall
 from app.runtime.tool.engine import ToolCallEngineType, create_tool_call_engine
 from app.runtime.tool.engine.base import ParsedModelResponse, ToolCallEngine
 from app.runtime.tool.processor import ToolProcessor
 from app.runtime.tool.registry import ToolManager
+
+#: 复杂任务必须 delegation 时，注入给模型的提醒（只提醒一次，避免死循环）
+_DELEGATION_NUDGE = (
+    "该任务包含多个独立交付物（如架构、实现、测试、评审）。"
+    "你必须先调用 `delegate_task` 或 `delegate_parallel` 派发子 Agent，"
+    "等待子 Agent 结果后再汇总；不要直接给出最终答案。"
+)
 
 
 class Agent:
@@ -53,12 +64,24 @@ class Agent:
         error_handler: ErrorHandler | None = None,
         hooks: AgentHooks | None = None,
         token_budget: TokenBudget | None = None,
+        skills: SkillManager | None = None,
+        enable_summary_compaction: bool = False,
+        compaction_max_chars: int = 2000,
+        enable_hook_events: bool = True,
+        delegation_guard: Callable[[], bool] | None = None,
     ) -> None:
         self.instructions = instructions
         self.model = model
         self.client = client
         self.tool_manager = tool_manager
         self.operator = operator
+        # Skill：system prompt 只放目录，完整指令由 load_skill 按需取回。
+        # bind() 会把 list_skills / load_skill 注册进工具表；装载后的 allowed-tools
+        # 也是运行时加进同一个 ToolManager，下一轮 _think 就能看到。
+        self.skills = skills
+        if skills is not None:
+            self.instructions = instructions + skills.catalog.catalog_text()
+            skills.bind(self.tool_manager)
         self.event_stream = event_stream
         self.max_iterations = max_iterations
         self.max_images_count = max_images_count
@@ -70,8 +93,26 @@ class Agent:
         self.error_handler = error_handler or ErrorHandler()
         # 上下文预算（F 迭代）：按模型声明的窗口裁剪，避免撞 context_length_exceeded
         self.token_budget = token_budget or TokenBudget.from_model(model)
+        # 摘要压缩（I 迭代）：超预算时先让模型把早期轮次压成工作记忆，再走裁剪
+        self.compactor = (
+            SummaryCompactor(client, model, max_summary_chars=compaction_max_chars)
+            if enable_summary_compaction
+            else None
+        )
+        self._last_compacted_tokens = 0
         self._overflow_retried = False
-        self.hooks = hooks
+        # 中止传播：delegation 等外部执行器注册回调，父 Agent abort 时一起停
+        self._abort_callbacks: list[Callable[[], None]] = []
+        # 复杂任务硬约束：返回 True 表示“还没 delegation，不能直接 finish”
+        self._delegation_guard = delegation_guard
+        self._delegation_nudges = 0
+        # 生命周期 hooks 同时桥接成事件，Trace 才能看到 on_think / tool / action
+        # 这些语义步骤；不改变原有业务 hook 的行为。
+        observable = build_observable_hooks(event_stream) if enable_hook_events else None
+        if hooks is not None and observable is not None:
+            self.hooks = hooks.combine(observable)
+        else:
+            self.hooks = hooks or observable
         # 重试要留痕：否则"这个任务多花了 2 次请求"事后无法解释
         if self.error_handler.on_retry is None:
             self.error_handler.on_retry = self._emit_retry
@@ -92,6 +133,8 @@ class Agent:
         # 每次运行重置重试预算（熔断器状态跨任务保留）
         self.error_handler.reset()
         self._overflow_retried = False
+        self._last_compacted_tokens = 0
+        self._delegation_nudges = 0
         self.event_stream.create_event(EventType.AGENT_RUN_START)
         self.event_stream.create_event(EventType.USER_MESSAGE, {"content": user_message})
         await call_hook(
@@ -126,6 +169,36 @@ class Agent:
                     continue
                 action: Action = parse_action(parsed.content)
                 if action.type == "finished":
+                    # 复杂任务硬约束：模型想直接收尾，但还没 delegation → 提醒一次，
+                    # 把它的“最终答案”变成下一轮的用户提醒，强制走子 Agent。
+                    if (
+                        self._delegation_guard is not None
+                        and self._delegation_guard()
+                        and self._delegation_nudges < 2
+                    ):
+                        self._delegation_nudges += 1
+                        assistant_events = self.event_stream.get_events_by_type(
+                            EventType.ASSISTANT_MESSAGE
+                        )
+                        discarded_message_id = (
+                            assistant_events[-1].data.get("message_id")
+                            if assistant_events
+                            else None
+                        )
+                        self.event_stream.create_event(
+                            EventType.SYSTEM,
+                            {
+                                "event": "delegation_required",
+                                "reason": "复杂任务需要先派发子 Agent",
+                                # 前端据此移除已经流出去、但被守卫丢弃的直接回答
+                                "message_id": discarded_message_id,
+                            },
+                        )
+                        self.event_stream.create_event(
+                            EventType.USER_MESSAGE,
+                            {"content": _DELEGATION_NUDGE, "internal": True},
+                        )
+                        continue
                     final_answer = str(action.inputs.get("answer", parsed.content))
                     self.event_stream.create_event(
                         EventType.FINAL_ANSWER, {"content": final_answer}
@@ -216,13 +289,24 @@ class Agent:
         return final_answer
 
     # ---- 控制面 ----
+    def register_abort_callback(self, callback: Callable[[], None]) -> None:
+        """注册中止回调（delegation 用它把停止信号传给正在跑的子 Agent）。"""
+        self._abort_callbacks.append(callback)
+
     def abort(self) -> bool:
         """请求中止本次执行，返回是否真的改变了状态。
 
         供上层（API / AgentSession）调用；中止在下一个检查点生效：
         流式循环的每个 chunk 之间、每个工具调用之前、每轮循环开头。
+        注册过的回调（如子 Agent 的中止）也会一起触发。
         """
-        return self.controller.abort()
+        changed = self.controller.abort()
+        for callback in list(self._abort_callbacks):
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - 中止清理不能反向拖垮父任务
+                pass
+        return changed
 
     @property
     def status(self) -> AgentStatus:
@@ -265,9 +349,12 @@ class Agent:
         # 每次尝试都用当前的 ratio 重建请求（加严重试会收紧它）
         request_holder: dict[str, dict[str, Any]] = {}
 
-        def build_request(ratio: float | None) -> None:
+        async def build_request(ratio: float | None) -> None:
             messages = self.message_history.to_message_history(self.engine, system_prompt)
-            trim = self.token_budget.fit(messages, ratio=ratio)
+            messages = await self._compact_if_needed(messages, ratio)
+            trim = self.token_budget.fit(
+                messages, ratio=ratio, tool_role=self._tool_role()
+            )
             if trim.did_trim:
                 self.event_stream.create_event(
                     EventType.SYSTEM,
@@ -300,7 +387,7 @@ class Agent:
                 )
             return self._non_streaming(request)
 
-        build_request(None)
+        await build_request(None)
         try:
             result = await self.error_handler.run(attempt, label="model", allow_retry=True)
         except Exception as exc:
@@ -315,13 +402,83 @@ class Agent:
                     "error": str(exc)[:200],
                 },
             )
-            build_request(self.token_budget.fill_ratio / 2)
+            await build_request(self.token_budget.fill_ratio / 2)
             result = await self.error_handler.run(attempt, label="model", allow_retry=False)
 
         self.event_stream.create_event(
             EventType.ASSISTANT_MESSAGE, self._assistant_data(result, message_id)
         )
         return result.parsed
+
+    def _tool_role(self) -> str:
+        """历史里工具结果的角色：native 是 ``tool``，文本协议是 ``user``。"""
+        return "tool" if self.engine.engine_type == ToolCallEngineType.NATIVE else "user"
+
+    async def _compact_if_needed(
+        self, messages: list[dict[str, Any]], ratio: float | None
+    ) -> list[dict[str, Any]]:
+        """超预算时先做一次 LLM 摘要压缩；失败/未启用则原样返回。
+
+        冷却条件用 **token 增长**而不是消息条数：压缩后历史可能仍然接近上限
+        （近期工具结果很长），但没必要下一轮立刻再摘要一次；等 token 再涨
+        10%（至少 500）才重新压缩。这样既避免每轮都调模型，又不会让摘要
+        过期太久。
+        """
+        if self.compactor is None:
+            return messages
+        if not self.token_budget.over_limit(messages, ratio=ratio):
+            return messages
+        current_tokens = self.token_budget.estimate(messages)
+        margin = max(500, int(self.token_budget.limit_tokens * 0.1))
+        if (
+            self._last_compacted_tokens
+            and current_tokens <= self._last_compacted_tokens + margin
+        ):
+            return messages
+
+        try:
+            result = await self.compactor.compact(
+                messages,
+                token_budget=self.token_budget,
+                ratio=ratio,
+                tool_role=self._tool_role(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 压缩是增强项，失败回退裁剪
+            # 记下冷却水位，避免模型持续失败时每轮都重试同一件压缩
+            self._last_compacted_tokens = current_tokens
+            self.event_stream.create_event(
+                EventType.SYSTEM,
+                {
+                    "event": "context_compaction_failed",
+                    "error": f"{type(exc).__name__}: {exc}"[:300],
+                },
+            )
+            return messages
+        if result is None:
+            self._last_compacted_tokens = current_tokens
+            return messages
+
+        self._last_compacted_tokens = result.tokens_after
+        # 快照必须进事件流：MessageHistory 下一轮从事件重建时，只有看到这条事件
+        # 才会用“摘要 + 保留的近期消息”替换掉旧历史；否则压缩只影响当前这一次请求。
+        snapshot = result.messages
+        if snapshot and snapshot[0].get("role") == "system":
+            snapshot = snapshot[1:]
+        self.event_stream.create_event(
+            EventType.SYSTEM,
+            {
+                "event": "context_compacted",
+                "summary": result.summary,
+                "messages": snapshot,
+                "summarized_groups": result.summarized_groups,
+                "tokens_before": result.tokens_before,
+                "tokens_after": result.tokens_after,
+                "saved_tokens": max(0, result.tokens_before - result.tokens_after),
+                "summary_chars": len(result.summary),
+                "model": self.model.id,
+            },
+        )
+        return result.messages
 
     def _can_retry_after_overflow(self, exc: BaseException) -> bool:
         """上下文超长时允许"裁剪后重试一次"。已重试过就不再试。"""

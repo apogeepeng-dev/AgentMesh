@@ -8,12 +8,16 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from app.runtime.core.hooks import AgentHooks, call_hook
+from app.runtime.core.observable_hooks import build_observable_hooks
 from app.runtime.core.runner.stream_adapter import StreamInterrupted
+from app.runtime.event.bus import EventStreamProcessor
+from app.runtime.event.events import EventType
 
 
 class Recorder:
@@ -136,6 +140,38 @@ class OneShotClient:
     async def stream_chat(self, request: dict[str, Any]):  # type: ignore[no-untyped-def]
         self.calls += 1
         yield {"choices": [{"index": 0, "delta": {"content": self._content}}]}
+
+
+async def test_observable_hooks_emit_semantic_events() -> None:
+    stream = EventStreamProcessor()
+    hooks = build_observable_hooks(stream)
+
+    await call_hook(hooks.on_run_start, "hello")
+    await call_hook(
+        hooks.on_think,
+        SimpleNamespace(content="答案", reasoning_content="思考", tool_calls=[1, 2]),
+    )
+    await call_hook(
+        hooks.before_action,
+        SimpleNamespace(type="generate_image", inputs={"prompt": "x"}),
+    )
+    await call_hook(hooks.after_action, SimpleNamespace(type="generate_image"), None)
+    await call_hook(hooks.on_finish, "done")
+
+    hook_events = [
+        event
+        for event in stream.get_events_by_type(EventType.SYSTEM)
+        if event.data.get("event") == "hook"
+    ]
+    assert [event.data["hook"] for event in hook_events] == [
+        "on_run_start",
+        "on_think",
+        "before_action",
+        "after_action",
+        "on_finish",
+    ]
+    assert hook_events[1].data["tool_calls"] == 2
+    assert hook_events[1].data["reasoning_chars"] == 2
 
 
 def _agent(hooks: AgentHooks | None, content: str) -> Any:

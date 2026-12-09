@@ -22,6 +22,21 @@ class MCPTool:
     parameters: dict[str, Any] = field(default_factory=dict)  # 参数的 JSON Schema
 
 
+def extract_text(result: Any) -> str:
+    """从 MCP ``CallToolResult.content`` 里提取文本。
+
+    MCP 允许一个调用返回多个内容块（文本/图片/资源）。Runtime 的 Tool 目前
+    只消费文本结果，因此把文本块拼起来；非文本块（图片等）暂不进入历史，
+    避免不同模型对多模态工具结果的支持差异把任务打挂。
+    """
+    parts: list[str] = []
+    for block in getattr(result, "content", None) or []:
+        text = getattr(block, "text", None)
+        if isinstance(text, str):
+            parts.append(text)
+    return "".join(parts)
+
+
 class MCPClient(ABC):
     """MCP 客户端契约：连接一个 MCP server，发现 + 调用工具。"""
 

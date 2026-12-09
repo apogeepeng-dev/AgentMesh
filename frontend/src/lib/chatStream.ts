@@ -173,6 +173,20 @@ export function reduceChatEvent(state: ChatState, event: TraceEvent): ChatState 
       })
     }
 
+    // 复杂任务被 delegation 守卫拦下：移除已经流出去、但不会采用的直接回答，
+    // 避免用户看到“先说一半，随后又重来”。
+    case 'system': {
+      if (
+        data.event === 'delegation_required' &&
+        typeof data.message_id === 'string'
+      ) {
+        const index = messages.findIndex((m) => m.messageId === data.message_id)
+        if (index === -1) return state
+        return { messages: removeAt(messages, index) }
+      }
+      return state
+    }
+
     // 截图事件：生成结果直接内嵌到对话流
     case 'environment_input': {
       if (data.type !== 'screenshot') return state

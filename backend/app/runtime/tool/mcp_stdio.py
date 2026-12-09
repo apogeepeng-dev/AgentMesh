@@ -13,24 +13,22 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import CallToolResult
 
-from app.runtime.tool.mcp_client import MCPClient, MCPTool
-
-
-def _extract_text(result: CallToolResult) -> str:
-    """从 CallToolResult 的 content 里提取文本。"""
-    parts: list[str] = []
-    for block in result.content:
-        text = getattr(block, "text", None)
-        if isinstance(text, str):
-            parts.append(text)
-    return "".join(parts)
+from app.runtime.tool.mcp_client import MCPClient, MCPTool, extract_text
 
 
 class StdioMCPClient(MCPClient):
     """通过 stdio 连接一个 MCP server 子进程。"""
 
-    def __init__(self, command: str, args: list[str]) -> None:
-        self._params = StdioServerParameters(command=command, args=args)
+    def __init__(
+        self,
+        command: str,
+        args: list[str],
+        env: dict[str, str] | None = None,
+        cwd: str | None = None,
+    ) -> None:
+        self._params = StdioServerParameters(
+            command=command, args=args, env=env, cwd=cwd
+        )
         self._stack: AsyncExitStack | None = None
         self._session: ClientSession | None = None
 
@@ -60,8 +58,8 @@ class StdioMCPClient(MCPClient):
         session = await self._ensure_session()
         result = cast(CallToolResult, await session.call_tool(name, arguments))
         if result.is_error:
-            raise RuntimeError(_extract_text(result))
-        return _extract_text(result)
+            raise RuntimeError(extract_text(result))
+        return extract_text(result)
 
     async def close(self) -> None:
         if self._stack is not None:

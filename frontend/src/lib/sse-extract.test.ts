@@ -16,9 +16,14 @@ describe('extractUserText', () => {
     expect(extractUserText('这是一段普通回答')).toBe('这是一段普通回答')
   })
 
-  it('剥掉夹在正文里的动作代码块', () => {
+  it('剥掉夹在正文里的动作代码块，但保留段落换行', () => {
     const text = '先想一下\n```json\n{"action_type": "click", "inputs": {}}\n```\n完成'
-    expect(extractUserText(text)).toBe('先想一下 完成')
+    expect(extractUserText(text)).toBe('先想一下\n\n完成')
+  })
+
+  it('保留 Markdown 表格行，不把换行压成空格', () => {
+    const text = '| A | B |\n| --- | --- |\n| 1 | 2 |'
+    expect(extractUserText(text)).toBe(text)
   })
 })
 

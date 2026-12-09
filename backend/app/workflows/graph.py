@@ -36,6 +36,11 @@ from app.runtime.event.events import EventType
 from app.workflows.agents import PLANNABLE_STEPS, Plan
 from app.workflows.runtime import AgentRuntime, WorkflowAborted, wrap_agent
 from app.workflows.state import WorkflowState
+from app.workflows.supervisor import (
+    SUPERVISOR_SYSTEM,
+    build_supervisor_prompt,
+    parse_supervisor_decision,
+)
 
 #: critic 判失败后最多 refine 的轮数（防止死循环，§22 难点之一）。
 #: 注意这是"额外重做次数"，所以 image 节点最多被执行 MAX_REFINE_ROUNDS 次。
@@ -149,8 +154,10 @@ def route_after_critic(state: WorkflowState) -> str:
 
 
 # ---------------- 节点 ----------------
-
-
+'''
+Node 就是普通 Python 函数，签名是 (state: State) -> dict，
+返回值会被 merge 进 State。可以是 LLM 调用、Tool 执行、数据库查询，任何逻辑都行。
+'''
 def _make_planner_node(runtime: AgentRuntime, available_steps: set[str]) -> Any:
     """planner 节点：跑规划 agent，把输出解析成 ``plan_steps``。"""
 
@@ -176,11 +183,30 @@ def _make_planner_node(runtime: AgentRuntime, available_steps: set[str]) -> Any:
 
 
 def _make_step_node(runtime: AgentRuntime, agent_type: str) -> Any:
-    """步骤节点：跑一个计划步骤，并把 step_index 前进一格。"""
+    """步骤节点：跑一个计划步骤，记录结果，并把 step_index 前进一格。"""
     inner = wrap_agent(runtime, agent_type)
+    spec = runtime.spec(agent_type)
 
     async def node(state: WorkflowState) -> dict[str, Any]:
         updates = await inner(state)
+        result = updates.get(spec.result_key, "")
+        ok = bool(result) or (
+            agent_type == "image" and updates.get("image_bytes") is not None
+        )
+        updates["completed_steps"] = [
+            *state.get("completed_steps", []),
+            {
+                "step": agent_type,
+                "result": str(result)[:2000],
+                "ok": ok,
+            },
+        ]
+        updates["last_step_ok"] = ok
+        if agent_type == "image":
+            # image 执行完必须过 critic；replan 后即使 image 不在新计划里，
+            # 也不能漏掉评审
+            updates["needs_critic"] = True
+            updates["did_image"] = True
         updates["step_index"] = state.get("step_index", 0) + 1
         return updates
 
@@ -204,6 +230,8 @@ def _critic_updates(
         # 下一轮 image 的提示会带上它——这是 refine 真正生效的地方
         "critic_suggestions": suggestions,
         "retry_count": retry,
+        # 评审已经消费掉这一轮 image，动态编排可以继续做别的事
+        "needs_critic": False,
     }
 
 
@@ -338,11 +366,168 @@ def _make_finalize_node() -> Any:
     return node
 
 
+# ---------------- 动态编排（supervisor） ----------------
+
+
+def route_after_step_dynamic(state: WorkflowState) -> str:
+    """image 先过 critic；其他步骤交给 supervisor 决定下一步。"""
+    return "critic" if state.get("needs_critic") else "supervisor"
+
+
+def route_after_critic_dynamic(state: WorkflowState) -> str:
+    """评审不通过且未超限 → refine；否则交给 supervisor 决定继续/结束。"""
+    if state.get("critic_passed"):
+        return "supervisor"
+    if (
+        state.get("image_bytes") is not None
+        and state.get("retry_count", 0) < MAX_REFINE_ROUNDS
+    ):
+        return "image"
+    return "supervisor"
+
+
+def route_after_supervisor(state: WorkflowState) -> str:
+    """按 supervisor 的决策路由：finish → finalize，否则取下一条计划步骤。"""
+    if state.get("supervisor_action") == "finish":
+        return "finalize"
+    steps = state.get("plan_steps") or []
+    index = state.get("step_index", 0)
+    if index < len(steps):
+        return steps[index]
+    return "finalize"
+
+
+def _make_supervisor_node(
+    runtime: AgentRuntime,
+    available_steps: set[str],
+    *,
+    mode: str = "adaptive",
+    max_steps: int = 8,
+    max_replans: int = 2,
+) -> Any:
+    """执行中复核：决定继续原计划、重规划，还是结束。
+
+    ``adaptive``：只在计划走完、上一步结果为空/失败时调 LLM；
+    ``always``：每步之后都调 LLM。两者都受 ``max_steps`` / ``max_replans`` 约束。
+    """
+
+    async def node(state: WorkflowState) -> dict[str, Any]:
+        runtime.raise_if_aborted()
+        completed = state.get("completed_steps") or []
+        plan = state.get("plan_steps") or []
+        index = state.get("step_index", 0)
+        remaining = plan[index:]
+        replan_count = state.get("replan_count", 0)
+
+        if len(completed) >= max_steps:
+            runtime.event_stream.create_event(
+                EventType.PLAN_UPDATE,
+                {
+                    "event": "supervisor_decision",
+                    "action": "finish",
+                    "reason": f"达到最大步数 {max_steps}",
+                    "plan": remaining,
+                    "replan_count": replan_count,
+                    "completed_steps": len(completed),
+                    "degraded": False,
+                },
+            )
+            return {
+                "supervisor_action": "finish",
+                "supervisor_reason": f"达到最大步数 {max_steps}",
+            }
+
+        last_ok = state.get("last_step_ok", True)
+        need_llm = mode == "always" or not remaining or not last_ok
+        if not need_llm:
+            # 快路径：计划还有下一步、上一步有结果，不额外花一次模型调用
+            return {
+                "supervisor_action": "continue",
+                "supervisor_reason": "按计划继续",
+            }
+
+        last_result = str(completed[-1].get("result") or "") if completed else ""
+        prompt = build_supervisor_prompt(
+            goal=state.get("goal", ""),
+            completed=completed,
+            remaining=remaining,
+            available_steps=available_steps,
+            last_result=last_result,
+            last_ok=last_ok,
+            replan_count=replan_count,
+            critic_passed=state.get("critic_passed"),
+            critic_score=state.get("critic_score"),
+            critic_suggestions=state.get("critic_suggestions", ""),
+        )
+        try:
+            raw = await runtime.ask_model(
+                "supervisor", prompt, system_prompt=SUPERVISOR_SYSTEM
+            )
+        except Exception as exc:  # noqa: BLE001 - 决策失败退回原计划
+            raw = ""
+            runtime.event_stream.create_event(
+                EventType.SYSTEM,
+                {
+                    "event": "supervisor_failed",
+                    "error": f"{type(exc).__name__}: {exc}"[:300],
+                },
+            )
+        runtime.raise_if_aborted()
+
+        decision = parse_supervisor_decision(
+            raw,
+            available_steps=available_steps,
+            fallback_steps=remaining,
+        )
+        updates: dict[str, Any] = {
+            "supervisor_reason": decision.reason,
+            "plan_reason": decision.reason or state.get("plan_reason", ""),
+        }
+
+        if decision.action == "finish":
+            updates["supervisor_action"] = "finish"
+        elif decision.action == "replan" and replan_count < max_replans:
+            updates.update(
+                plan_steps=decision.steps,
+                step_index=0,
+                replan_count=replan_count + 1,
+                supervisor_action="replan",
+            )
+        else:
+            # continue：允许 supervisor 用新的 steps 替换计划。
+            # replan 超限时**不能**再用它的 steps，否则 max_replans 形同虚设。
+            if decision.action != "replan" and decision.steps:
+                updates.update(plan_steps=decision.steps, step_index=0)
+            if not (updates.get("plan_steps") or remaining):
+                updates["supervisor_action"] = "finish"
+            else:
+                updates["supervisor_action"] = "continue"
+
+        runtime.event_stream.create_event(
+            EventType.PLAN_UPDATE,
+            {
+                "event": "supervisor_decision",
+                "action": updates["supervisor_action"],
+                "reason": decision.reason,
+                "plan": updates.get("plan_steps", remaining),
+                "replan_count": updates.get("replan_count", replan_count),
+                "completed_steps": len(completed),
+                "degraded": decision.degraded,
+            },
+        )
+        return updates
+
+    return node
+
+
 def build_orchestrator(
     runtime: AgentRuntime,
     *,
     available_steps: set[str] | None = None,
     preset_plan: list[str] | None = None,
+    dynamic: str = "off",
+    max_steps: int = 8,
+    max_replans: int = 2,
 ) -> Any:
     """构建并编译编排图（带内存 checkpointer）。
 
@@ -353,11 +538,17 @@ def build_orchestrator(
     纯图像任务的意图关键词已经能唯一确定计划，再问一次 planner 只是多花一次往返和
     几百 token。歧义目标（多意图）才走 planner。调用方需把同样的计划作为
     初始 state 的 ``plan_steps`` 传入。
+
+    ``dynamic``：``off``（默认，静态计划）/ ``adaptive``（计划走完或步骤失败时
+    调 supervisor）/ ``always``（每步后都调 supervisor）。动态模式下 image 仍
+    先过 critic，再交给 supervisor 决定继续/重规划/结束；``max_steps`` 与
+    ``max_replans`` 是硬上限。
     """
     if available_steps is None:
         available_steps = {step for step in PLANNABLE_STEPS if runtime.can_run(step)} - {
             "vision"
         }
+    dynamic_mode = dynamic if dynamic in {"adaptive", "always"} else "off"
 
     graph = StateGraph(WorkflowState)
     for step in PLANNABLE_STEPS:
@@ -388,12 +579,43 @@ def build_orchestrator(
             START, route_after_planner, {**step_targets, "direct": "direct"}
         )
 
-    for step in PLANNABLE_STEPS:
-        graph.add_conditional_edges(step, route_after_step, step_targets)
-    graph.add_edge("direct", "finalize")
-    graph.add_conditional_edges(
-        "critic", route_after_critic, {"image": "image", "finalize": "finalize"}
-    )
+    if dynamic_mode == "off":
+        for step in PLANNABLE_STEPS:
+            graph.add_conditional_edges(step, route_after_step, step_targets)
+        graph.add_edge("direct", "finalize")
+        graph.add_conditional_edges(
+            "critic", route_after_critic, {"image": "image", "finalize": "finalize"}
+        )
+    else:
+        # 动态模式：步骤 → supervisor（image → critic 优先），critic → supervisor
+        graph.add_node(
+            "supervisor",
+            _make_supervisor_node(
+                runtime,
+                available_steps,
+                mode=dynamic_mode,
+                max_steps=max_steps,
+                max_replans=max_replans,
+            ),
+        )
+        for step in PLANNABLE_STEPS:
+            graph.add_conditional_edges(
+                step,
+                route_after_step_dynamic,
+                {"critic": "critic", "supervisor": "supervisor"},
+            )
+        graph.add_edge("direct", "finalize")
+        graph.add_conditional_edges(
+            "critic",
+            route_after_critic_dynamic,
+            {"image": "image", "supervisor": "supervisor"},
+        )
+        graph.add_conditional_edges(
+            "supervisor",
+            route_after_supervisor,
+            {**step_targets, "finalize": "finalize"},
+        )
+
     graph.add_edge("finalize", END)
 
     return graph.compile(checkpointer=MemorySaver())

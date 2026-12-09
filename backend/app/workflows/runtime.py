@@ -24,10 +24,13 @@ from app.operators.image_provider import ImageProvider
 from app.operators.noop import NoopOperator
 from app.runtime.core.agent import Agent
 from app.runtime.event.bus import EventStreamProcessor
+from app.runtime.memory.token_budget import TokenBudget
 from app.runtime.model.base import AgentModel, model_supports_vision
 from app.runtime.model.client import ModelClient
 from app.runtime.model.resolver import resolve_model
 from app.runtime.operator.base import Operator
+from app.runtime.skill.manager import SkillManager
+from app.runtime.subagent.service import DelegationService, build_delegation_hint
 from app.runtime.tool.base import Tool
 from app.runtime.tool.registry import ToolManager
 from app.workflows.agents import AgentSpec, OperatorKind, default_specs
@@ -57,6 +60,15 @@ class AgentRuntime:
         image_provider_factory: Callable[[], ImageProvider] | None = None,
         model_id: str = "deepseek-chat",
         on_agent_created: Callable[[Agent], None] | None = None,
+        skill_manager_factory: Callable[[], SkillManager] | None = None,
+        extra_context: str = "",
+        context_compaction: bool = False,
+        compaction_max_chars: int = 2000,
+        context_window_override: int | None = None,
+        delegation_factory: (
+            Callable[[str, EventStreamProcessor, ToolManager], DelegationService | None]
+            | None
+        ) = None,
     ) -> None:
         self._client_factory = client_factory
         # 共享事件流：由调用方（AgentSession）传入，保证"一任务一条流一套 seq"
@@ -73,6 +85,16 @@ class AgentRuntime:
         self.supports_vision = model_supports_vision(model_id)
         #: 每个 agent 创建后的回调（用于统一挂审批门等横切逻辑）
         self._on_agent_created = on_agent_created
+        #: 每个节点一个 SkillManager（装载状态互不干扰）
+        self._skill_manager_factory = skill_manager_factory
+        #: 跨节点共享的附加上下文（当前用于长期记忆）
+        self._extra_context = extra_context
+        #: 节点 Agent 是否启用 LLM 摘要压缩
+        self._context_compaction = context_compaction
+        self._compaction_max_chars = compaction_max_chars
+        self._context_window_override = context_window_override
+        #: 按节点类型决定是否给该节点挂 delegation（planner/critic 通常不需要）
+        self._delegation_factory = delegation_factory
         self._created: list[Agent] = []
         self._abort = asyncio.Event()
 
@@ -109,6 +131,31 @@ class AgentRuntime:
             return self._image_provider_factory is not None
         return True
 
+    # ---- 轻量模型调用 ----
+    async def ask_model(
+        self,
+        agent_type: str,
+        user_prompt: str,
+        *,
+        system_prompt: str = "",
+    ) -> str:
+        """不创建 Agent、不发事件的单次模型调用（供 supervisor 决策用）。
+
+        为什么不复用 ``Agent.run``：supervisor 的输入/输出是内部编排信息，
+        写进任务事件流会污染用户可见的对话；这里只要一段 JSON 文本。
+        """
+        client = self._client_factory(agent_type)
+        messages: list[dict[str, Any]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_prompt})
+        request = {"model": self._model.id, **self._model.params, "messages": messages}
+        response = await client.chat(request)
+        try:
+            return str(response["choices"][0]["message"].get("content") or "")
+        except (KeyError, IndexError, TypeError):
+            return ""
+
     # ---- 构造 ----
     def create_agent(
         self,
@@ -124,8 +171,17 @@ class AgentRuntime:
             if tool is not None:
                 manager.add_tool(tool)
 
+        instructions = spec.render_instructions(critic_suggestions) + self._extra_context
+        delegation: DelegationService | None = None
+        if self._delegation_factory is not None:
+            delegation = self._delegation_factory(agent_type, self.event_stream, manager)
+            if delegation is not None:
+                for tool in delegation.tools():
+                    manager.add_tool(tool)
+                instructions += build_delegation_hint()
+
         agent = Agent(
-            instructions=spec.render_instructions(critic_suggestions),
+            instructions=instructions,
             model=self._model,
             client=self._client_factory(agent_type),
             tool_manager=manager,
@@ -136,7 +192,24 @@ class AgentRuntime:
             # 图像 agent 生成图后，下一轮 observe() 会把它作为截图事件发出——
             # 事件照发（前端要看），但**不能进模型历史**，所以按模型能力置 0。
             max_images_count=5 if self.supports_vision else 0,
+            skills=(
+                self._skill_manager_factory()
+                if self._skill_manager_factory is not None
+                else None
+            ),
+            enable_summary_compaction=self._context_compaction,
+            compaction_max_chars=self._compaction_max_chars,
+            token_budget=(
+                TokenBudget(context_window=int(self._context_window_override))
+                if self._context_window_override is not None
+                else None
+            ),
+            delegation_guard=(
+                delegation.should_force if delegation is not None else None
+            ),
         )
+        if delegation is not None:
+            delegation.attach(agent)
         self._created.append(agent)
         if self._on_agent_created is not None:
             self._on_agent_created(agent)

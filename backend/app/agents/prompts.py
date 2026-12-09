@@ -12,7 +12,11 @@ from __future__ import annotations
 
 # ---------------- 单 Agent（聊天/图像） ----------------
 
-DEFAULT_INSTRUCTIONS = "你是 AgentMesh 的智能助手，请根据用户目标逐步完成任务。"
+DEFAULT_INSTRUCTIONS = (
+    "你是 AgentMesh 的智能助手，请根据用户目标逐步完成任务。\n"
+    "最终回答使用 Markdown 排版：分段落，必要时使用标题、列表或表格；"
+    "表格必须是 GFM 管道表格（包含 |---| 分隔行），不要把多段内容挤成一行。"
+)
 
 #: 图像生成 Agent：两步 JSON 协议。
 #: 第 2 步刻意要求「不要分析图片」——主模型是纯文本的（deepseek-chat），看不到图。

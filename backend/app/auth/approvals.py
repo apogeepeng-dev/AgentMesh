@@ -8,6 +8,7 @@
    而不是"记一笔然后继续执行"（那等于没有拦截）；
 3. **三种退出路径**：批准 / 拒绝 / 超时或任务被中止。
    后两者**必须**收敛，否则一个没人点按钮的高危操作会永久挂住任务。
+
 """
 
 from __future__ import annotations
@@ -24,7 +25,18 @@ from pydantic import BaseModel, Field
 #: 默认等待人工决策的时长。超时按**拒绝**处理（fail-safe）：
 #: 没人审批时宁可什么都不做，也不能默认执行高危操作。
 DEFAULT_TIMEOUT_SECONDS = 300.0
+'''
+这个模块实现的是生产级 HITL 的挂起-唤醒闭环：高危工具调用前先创建审批
+请求，Agent 协程用 asyncio.Event 真正阻塞在 wait_for_decision 上，而不是
+记一笔就继续跑；人工 approve/deny 后唤醒协程从原地恢复。
 
+设计的核心是三路收敛——批准、拒绝、超时或任务中止，任一触发即返回，避免没人点
+按钮导致任务永久挂死；超时按拒绝处理，保证 fail-safe。审批记录本身兼任审计日志，
+EXPIRED 与 DENIED 分开，且已决请求不可改判。
+
+生产化上它留了清晰的扩展缝：ApprovalStore 抽象掉存储，但 waiter 目前是进程内内存
+、决策原子性和落库还需加强，多实例部署时要换成 Redis 或 DB 方案。
+'''
 
 class ApprovalStatus(StrEnum):
     PENDING = "pending"
@@ -71,7 +83,7 @@ class ApprovalStore(ABC):
 class InMemoryApprovalStore(ApprovalStore):
     def __init__(self) -> None:
         self._requests: dict[str, ApprovalRequest] = {}
-
+    # 要求传入ApprovalRequest类对象
     async def create(self, request: ApprovalRequest) -> ApprovalRequest:
         self._requests[request.id] = request
         return request

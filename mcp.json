@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "echo": {
+      "command": "python",
+      "args": ["../mcp-servers/echo_server.py"],
+      "timeout_seconds": 30
+    },
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "artifacts"
+      ],
+      "timeout_seconds": 60,
+      "tool_denylist": ["read_media_file"],
+      "require_approval": [
+        "write_file",
+        "edit_file",
+        "append_file",
+        "move_file",
+        "copy_file",
+        "create_directory"
+      ]
+    }
+  }
+}

@@ -59,8 +59,12 @@ def test_image_goal_detection() -> None:
     assert svc.is_image_goal("画一只赛博朋克猫")
     assert svc.is_image_goal("生成一张海报")
     assert svc.is_image_goal("draw a cat")
+    assert svc.is_image_goal("生成一张图片")
     assert not svc.is_image_goal("帮我查一下明天的天气")
     assert not svc.is_image_goal("介绍一下 AgentMesh")
+    # “生成”是泛动词，不能把代码/方案误判成图像任务
+    assert not svc.is_image_goal("生成一段 Python 代码")
+    assert not svc.is_image_goal("生成一个高并发订单系统方案")
 
 
 def test_build_agent_image_goal_uses_image_operator() -> None:

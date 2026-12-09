@@ -26,7 +26,12 @@ from app.runtime.tool.base import ToolCall
 #: 审计里保留的参数摘要长度上限。参数可能很长（如写入整篇文档），
 #: 事件流与审批列表都不该被它撑爆。
 MAX_ARGUMENTS_PREVIEW = 500
-
+'''
+ ApprovalService 是"审批的引擎"，负责挂起、唤醒、收敛、审计记录；ApprovalGate
+ 是"审批的接线员"，负责在正确的时机调用引擎，并把引擎不知道的运行时副作用（事件流、
+ 状态机、中止信号）补上。上一轮解决的是"怎么让协程安全地停和醒"，这一轮解决的是"在 
+ Agent 执行流的哪个位置停、停了之后周边世界怎么同步"
+'''
 
 def summarize_arguments(arguments: dict[str, Any] | None) -> dict[str, Any]:
     """把参数转成可审计的摘要：能 JSON 化就 JSON 化，超长则截断。"""
@@ -69,9 +74,9 @@ class ApprovalGate:
             arguments=summarize_arguments(call.arguments),
             risk=self._risk,
         )
-        self._controller.request_approval()
+        self._controller.request_approval()  # 切到 APPROVAL_PENDING，前端据此显示"等待审批"
         self._event_stream.create_event(
-            EventType.SYSTEM,
+            EventType.SYSTEM,  # 创建事件类型（系统事件）
             {
                 "event": "approval_required",
                 "approval_id": request.id,
@@ -82,7 +87,7 @@ class ApprovalGate:
             },
         )
 
-        decided = await self._approvals.wait_for_decision(
+        decided = await self._approvals.wait_for_decision(  # 挂起等待，Agent 协程真正停在原地
             request.id,
             timeout=self._timeout,
             abort_event=self._controller.abort_event,

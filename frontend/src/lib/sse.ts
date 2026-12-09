@@ -31,11 +31,16 @@ export interface Message {
  * 用户只应看到自然语言，不应看到模型与运行时之间的协议细节。
  */
 export function stripActionJson(text: string): string {
-  return text
-    .replace(/```json\s*\{[\s\S]*?"action_type"[\s\S]*?\}\s*```/g, '')
-    .replace(/\{\s*"action_type"[\s\S]*?"inputs"\s*:\s*\{[\s\S]*?\}\s*\}/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
+  return (
+    text
+      .replace(/```json\s*\{[\s\S]*?"action_type"[\s\S]*?\}\s*```/g, '')
+      .replace(/\{\s*"action_type"[\s\S]*?"inputs"\s*:\s*\{[\s\S]*?\}\s*\}/g, '')
+      // 只清理行尾空白和多余空行，**不能**把换行压成空格：
+      // 否则 Markdown 段落、列表和表格会被挤成一行。
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  )
 }
 
 /** 把 JSON 字符串片段里的转义还原（容忍流式中途被截断的不完整转义）。 */

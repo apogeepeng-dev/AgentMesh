@@ -34,7 +34,10 @@ async def test_process_tool_calls_executes_and_emits_events() -> None:
     assert results[0].result == "hi"
     assert results[0].error is None
     assert len(stream.get_events_by_type(EventType.TOOL_CALL)) == 1
-    assert len(stream.get_events_by_type(EventType.TOOL_RESULT)) == 1
+    results_events = stream.get_events_by_type(EventType.TOOL_RESULT)
+    assert len(results_events) == 1
+    assert results_events[0].data["ok"] is True
+    assert results_events[0].data["execution_time_ms"] is not None
 
 
 async def test_hooks_called() -> None:

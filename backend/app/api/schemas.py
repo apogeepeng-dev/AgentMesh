@@ -105,3 +105,16 @@ class KnowledgeStatsResponse(BaseModel):
     embedder: str
     sparse: bool
     rerank: bool
+
+
+# ---------------- 长期记忆 ----------------
+
+
+class MemoryCreate(BaseModel):
+    """写入一条长期记忆。"""
+
+    content: str
+    scope: str = "session"
+    scope_id: str | None = None
+    tags: list[str] = []
+    importance: float = 0.5

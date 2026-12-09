@@ -1,0 +1,371 @@
+{
+  "41c658eac720ebe56e40ae9091cb5dc71071702f4328ab7f75f7e2a05ecafde2": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that the merge commit immediately after the README-updating commit (3f177f5) has the hash 0865ef487b8100848fcab25af80e60bffb4f42da, matching the claim exactly.",
+    "confidence": "high",
+    "raw": "{\"type\": \"json_object\", \"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that the merge commit immediately after the README-updating commit (3f177f5) has the hash 0865ef487b8100848fcab25af80e60bffb4f42da, matching the claim exactly.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 464,
+    "completion_tokens": 85
+  },
+  "7a6f535e390be1bcc17f8adc4367c6936388661d4a841123cbbdcdda7b85af6f": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states the commit hash 0865ef487b8100848fcab25af80e60bffb4f42da and its date as 2024-04-03 15:39:04 +02:00, which matches the claim's exact date of April 3, 2024, at 15:39:04 (+02:00).",
+    "confidence": "high",
+    "raw": "{\"type\": \"json_object\", \"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states the commit hash 0865ef487b8100848fcab25af80e60bffb4f42da and its date as 2024-04-03 15:39:04 +02:00, which matches the claim's exact date of April 3, 2024, at 15:39:04 (+02:00).\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 472,
+    "completion_tokens": 111
+  },
+  "0243cc272c0255e37efa1538726a01ffa1cbc53f878ac5bbc403ce564683ce89": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly provides the full commit message for commit 0865ef487b8100848fcab25af80e60bffb4f42da, showing 'Merge pull request #1 from pH-7/patch-1' followed by 'Update incorrect filename link', which matches the claim exactly.",
+    "confidence": "high",
+    "raw": "{\"type\": \"json_object\", \"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly provides the full commit message for commit 0865ef487b8100848fcab25af80e60bffb4f42da, showing 'Merge pull request #1 from pH-7/patch-1' followed by 'Update incorrect filename link', which matches the claim exactly.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 474,
+    "completion_tokens": 94
+  },
+  "9d40b66d56b30b5922b0d1d8a4f2fb34413fccc08f31d59484c3e19d37756fd3": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that the 30th commit by Mike Chao (commit e8196d0) in the metmuseum-mcp repository introduced the RateLimiter.ts utility, adding a new file src/utils/RateLimiter.ts. This directly matches the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that the 30th commit by Mike Chao (commit e8196d0) in the metmuseum-mcp repository introduced the RateLimiter.ts utility, adding a new file src/utils/RateLimiter.ts. This directly matches the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 522,
+    "completion_tokens": 77
+  },
+  "325db0243ed66b1f3e60d8c30249205d6e699c0993291915ca3aca75e937190b": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that Mike Chao has the most commits in the metmuseum-mcp repository, presenting a table showing Mike Chao with 52 commits versus other authors with 2 and 1 commits, and stating 'Mike Chao dominates with 52 total commits.' This directly entails the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that Mike Chao has the most commits in the metmuseum-mcp repository, presenting a table showing Mike Chao with 52 commits versus other authors with 2 and 1 commits, and stating 'Mike Chao dominates with 52 total commits.' This directly entails the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 518,
+    "completion_tokens": 81
+  },
+  "a7f6840ff383eabf61abcdc3775eb6f2a52b31ea33843edd9c7bba5ab06316eb": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that Action is the top-ranked genre with 12 movies (Rank 1, Action, 12 movies, 24.0%), which directly matches the claim that Action is the genre with the most movies at 12.",
+    "confidence": "high",
+    "raw": "{\"type\": \"json_object\", \"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that Action is the top-ranked genre with 12 movies (Rank 1, Action, 12 movies, 24.0%), which directly matches the claim that Action is the genre with the most movies at 12.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 674,
+    "completion_tokens": 79
+  },
+  "15e28d500b2c64ec0197b0f622fc93494cd012726c4525f6cb15462a47276b21": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly ranks Drama as #2 with 11 movies (22.0%), directly matching the claim that Drama is the second most frequent genre with 11 movies.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly ranks Drama as #2 with 11 movies (22.0%), directly matching the claim that Drama is the second most frequent genre with 11 movies.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 673,
+    "completion_tokens": 57
+  },
+  "53dca7fa93e3dc89237aae9ec35b21335742b6119cdbfd812e0311cb25464ab7": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly ranks Adventure as the third most frequent genre with 8 movies in its genre ranking table (Rank 3, Adventure, 8 movies, 16.0%). This directly states and entails the claim.",
+    "confidence": "high",
+    "raw": "{\"type\": \"json_object\", \"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly ranks Adventure as the third most frequent genre with 8 movies in its genre ranking table (Rank 3, Adventure, 8 movies, 16.0%). This directly states and entails the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 673,
+    "completion_tokens": 74
+  },
+  "86e72fa406547b8f3a6f4595fdf20571c448b03c6dcfc22a4033f4bb73fc6313": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states in its ranking table that Crime is ranked 4th with 7 movies (14.0%), directly matching the claim that the fourth most frequent genre is Crime with 7 movies.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states in its ranking table that Crime is ranked 4th with 7 movies (14.0%), directly matching the claim that the fourth most frequent genre is Crime with 7 movies.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 673,
+    "completion_tokens": 64
+  },
+  "955a184fe282cce4c9e3cedd5e1e7c34980aa7d956f033bcdf8d85423d4a850a": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model's response explicitly ranks Biography as the fifth most frequent genre with 5 movies in its genre ranking table (Rank 5 | Biography | 5), directly matching the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model's response explicitly ranks Biography as the fifth most frequent genre with 5 movies in its genre ranking table (Rank 5 | Biography | 5), directly matching the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 673,
+    "completion_tokens": 59
+  },
+  "166d8e99d1deab51893fdfaff3cd71ab93c2bf284a55ea80c0482d694543ff6c": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model's response includes a genre ranking table where Animation is explicitly listed at rank 6 with 3 movies, directly matching the claim that the sixth most frequent genre is Animation with 3 movies.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model's response includes a genre ranking table where Animation is explicitly listed at rank 6 with 3 movies, directly matching the claim that the sixth most frequent genre is Animation with 3 movies.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 673,
+    "completion_tokens": 62
+  },
+  "7685efc9a53a91e594979d1768a066fd9e9810be45f8ade137b4dcd44b844c88": {
+    "outcome": "partially_fulfilled",
+    "score": 0.5,
+    "justification": "The response lists Comedy, Horror, and Mystery at rank 7 with 1 movie each, matching part of the claim. However, it does not include 'None' as a seventh-ranked genre with 1 movie; instead it notes a blank Genre field (Inception) was excluded from counts. Thus the claim is only partially addressed.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"partially_fulfilled\", \"justification\": \"The response lists Comedy, Horror, and Mystery at rank 7 with 1 movie each, matching part of the claim. However, it does not include 'None' as a seventh-ranked genre with 1 movie; instead it notes a blank Genre field (Inception) was excluded from counts. Thus the claim is only partially addressed.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 681,
+    "completion_tokens": 93
+  },
+  "19cba14bba2c6623222f570cf61c4a5e912905970ba3493854bf78f33ae47c9c": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that the smallest component is `aspect-ratio.tsx` with 8 lines, which directly matches the claim that the component with the fewest lines of code is AspectRatio.",
+    "confidence": "high",
+    "raw": "{\"type\": \"json_object\", \"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that the smallest component is `aspect-ratio.tsx` with 8 lines, which directly matches the claim that the component with the fewest lines of code is AspectRatio.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 571,
+    "completion_tokens": 70
+  },
+  "e98ee08e864742852c7ce15d119e6d7e2e7a29d29fa1d45d40be04b7a3181992": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly shows the AspectRatio component importing from '@radix-ui/react-aspect-ratio' and states it is a thin wrapper re-exporting the Radix primitive, directly confirming the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly shows the AspectRatio component importing from '@radix-ui/react-aspect-ratio' and states it is a thin wrapper re-exporting the Radix primitive, directly confirming the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 574,
+    "completion_tokens": 64
+  },
+  "e19dbcd57bdc3fa76f9bbc417b2a3a608d995d656ccff96bf47b2d141b7aa2e5": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states the required version for `@radix-ui/react-aspect-ratio` as `^1.0.3`, both in a table and in the explanatory text, directly matching the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states the required version for `@radix-ui/react-aspect-ratio` as `^1.0.3`, both in a table and in the explanatory text, directly matching the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 583,
+    "completion_tokens": 66
+  },
+  "8a275db3767091e862748bc09c99cf7e9dd584230c0f79eb22b90af90b6e5b9e": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states in the table that the Saturday average total price per beer entry is $41.62, matching the claim exactly.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states in the table that the Saturday average total price per beer entry is $41.62, matching the claim exactly.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 755,
+    "completion_tokens": 50
+  },
+  "2e69b5a9bb788d350b9e3281864eec314c73548e02d06f259ae4eb488f224a64": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states in the average total price table that the Wednesday average total price per beer entry is $51.00 (n=4), which directly matches the claim. The data spans 2022–2023 as noted in the data prep notes.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states in the average total price table that the Wednesday average total price per beer entry is $51.00 (n=4), which directly matches the claim. The data spans 2022–2023 as noted in the data prep notes.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 755,
+    "completion_tokens": 75
+  },
+  "3ea88628284c2b900ff6531d04bb30c6e6c164362b57b65b93122ab4bde15997": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states 'Overall Saturday vs. Wednesday change: −18.4%' for beer entries, which matches the claim's percentage change from Wednesday to Saturday for people who ordered beer in 2022–2023.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states 'Overall Saturday vs. Wednesday change: −18.4%' for beer entries, which matches the claim's percentage change from Wednesday to Saturday for people who ordered beer in 2022–2023.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 755,
+    "completion_tokens": 69
+  },
+  "f72ee3d08f02d1a3188b1cb33261bbb039c2b0d2a2bb99fe02f1e9e43e0a8184": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states in the gender table that for Female (women), the % change Sat vs. Wed is −7.4%, which matches the claim exactly. It also reiterates '−7.4% for women' in the discussion. The claim's substance (women, beer, Wednesday to Saturday, 2022–2023, −7.4%) is directly stated.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states in the gender table that for Female (women), the % change Sat vs. Wed is −7.4%, which matches the claim exactly. It also reiterates '−7.4% for women' in the discussion. The claim's substance (women, beer, Wednesday to Saturday, 2022–2023, −7.4%) is directly stated.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 755,
+    "completion_tokens": 102
+  },
+  "cc3590d75969ba2c22e9d2a50d42197c4dd30f9f1117e5b0f78f5f280cc46a39": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that for men, the percentage change from Wednesday to Saturday for beer orders was -29.4%, matching the claim exactly (shown in the gender table and reiterated in the 'Which gender shows the larger gap?' section).",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that for men, the percentage change from Wednesday to Saturday for beer orders was -29.4%, matching the claim exactly (shown in the gender table and reiterated in the 'Which gender shows the larger gap?' section).\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 755,
+    "completion_tokens": 72
+  },
+  "2b7b68cd86d9373500bf174e499d1bfdeb8468d9ef94dd0580e56c09a6d54b94": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly identifies the second-to-last commit (4bd8c8f) and states that the files changed were 'One file: README.md', directly confirming the claim that the second-to-last commit made changes to README.md.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly identifies the second-to-last commit (4bd8c8f) and states that the files changed were 'One file: README.md', directly confirming the claim that the second-to-last commit made changes to README.md.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 520,
+    "completion_tokens": 74
+  },
+  "0113efccc6126ec77300f33dc78c8795e91545baa8aac6706e16cc76abe4bbde": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that men show the larger gap (−29.4%) versus women (−7.4%), directly matching the claim that men who ordered beer in 2022–2023 showed the larger Saturday-vs-Wednesday gap in percentage terms.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that men show the larger gap (−29.4%) versus women (−7.4%), directly matching the claim that men who ordered beer in 2022–2023 showed the larger Saturday-vs-Wednesday gap in percentage terms.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 754,
+    "completion_tokens": 75
+  },
+  "8534e6ac05e2f586069dc656b2dbe2e13898e9d36a6d3bb38a2d09808a19d1bd": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists CRIME679 with a Date_Reported of 2014-05-10 in its table, which directly matches the claim that CRIME679 occurred on May 10, 2014.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists CRIME679 with a Date_Reported of 2014-05-10 in its table, which directly matches the claim that CRIME679 occurred on May 10, 2014.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 67
+  },
+  "76057dd01c51b56be9848fc95e76e83e39aad71e45130fab9baaab38e00c768d": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists CRIME680 with Date_Reported 2014-06-22 in its table, which directly states the claim that CRIME680 occurred on June 22, 2014.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists CRIME680 with Date_Reported 2014-06-22 in its table, which directly states the claim that CRIME680 occurred on June 22, 2014.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 65
+  },
+  "c503280772b72f132ca2848ebc8bfaadfbb225e1fd581b5e71298c6925e940b7": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists CRIME681 with a Date_Reported of 2014-07-15, which directly matches the claim that CRIME681 occurred on July 15, 2014.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists CRIME681 with a Date_Reported of 2014-07-15, which directly matches the claim that CRIME681 occurred on July 15, 2014.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 64
+  },
+  "29e35d96ab968f8d8c8c0717e8417a0fb224805999da37a881bf3ed4dbf240e5": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response includes a table row for CRIME682 with Date_Reported 2014-08-03, which explicitly states that CRIME682 occurred on August 3, 2014, matching the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response includes a table row for CRIME682 with Date_Reported 2014-08-03, which explicitly states that CRIME682 occurred on August 3, 2014, matching the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 67
+  },
+  "239b5912a7367f59a26ede66071fd7b39f47b5e5378f29ee623fc8b3314e1b02": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists CRIME683 with a Date_Reported of 2014-09-18, which matches the claim that CRIME683 occurred on September 18, 2014.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists CRIME683 with a Date_Reported of 2014-09-18, which matches the claim that CRIME683 occurred on September 18, 2014.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 63
+  },
+  "9f6d55020575cb85724ce949a990d3d0f4850d8d9e02da33f93d1e4d24f2b939": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists CRIME684 with Date_Reported 2014-10-05 in its table, which directly matches the claim that CRIME684 occurred on October 5, 2014.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists CRIME684 with Date_Reported 2014-10-05 in its table, which directly matches the claim that CRIME684 occurred on October 5, 2014.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 65
+  },
+  "bba34e8a206a5fed4e39caed7ee4c60f95d82d2d202b45caad10b8889e95339b": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists CRIME685 with a Date_Reported of 2014-11-12, which matches the claim that CRIME685 occurred on November 12, 2014.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists CRIME685 with a Date_Reported of 2014-11-12, which matches the claim that CRIME685 occurred on November 12, 2014.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 63
+  },
+  "05322e0ac004c5acd79f09006ac893e672718a6c7e65b24ec816572d32604e21": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists CRIME686 with Date_Reported 2014-12-09, which corresponds to December 9, 2014, thereby stating the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists CRIME686 with Date_Reported 2014-12-09, which corresponds to December 9, 2014, thereby stating the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 59
+  },
+  "d9888517a3169588bdd1252ad1d413eae976e007193b701ae5d8523b6aa248e9": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly calculates and states that the average age of female victims in 2014 is 38.0 years, matching the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly calculates and states that the average age of female victims in 2014 is 38.0 years, matching the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 807,
+    "completion_tokens": 51
+  },
+  "3137682357bd280c8504113fc69759d682e92d64f46237124ac33eb4e6318a54": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that the January 21, 2024 commit updated the modelfusion dependency from 0.129.0 to 0.130.0, both in the files touched table (package-lock.json and package.json showing 'modelfusion 0.129.0 → 0.130.0') and in the commit message 'ModelFusion v0.130.0'. This directly entails the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that the January 21, 2024 commit updated the modelfusion dependency from 0.129.0 to 0.130.0, both in the files touched table (package-lock.json and package.json showing 'modelfusion 0.129.0 → 0.130.0') and in the commit message 'ModelFusion v0.130.0'. This directly entails the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 816,
+    "completion_tokens": 113
+  },
+  "7812b692359137a69338de1d5804e7476ea47c92c2a9a6416e1515bc15bbd6b4": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly lists both Irish voices with all the attributes from the claim: Fin is described as accent 'irish', description 'sailor', age 'old', gender 'male', use case 'video games'; Jeremy is described as accent 'american-irish', description 'excited', age 'young', gender 'male', use case 'narration'. This matches the claim that the update adds two Irish voices: an old male Irish sailor for video-game use and a young male excited American-Irish narrator.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly lists both Irish voices with all the attributes from the claim: Fin is described as accent 'irish', description 'sailor', age 'old', gender 'male', use case 'video games'; Jeremy is described as accent 'american-irish', description 'excited', age 'young', gender 'male', use case 'narration'. This matches the claim that the update adds two Irish voices: an old male Irish sailor for video-game use and a young male excited American-Irish narrator.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 815,
+    "completion_tokens": 127
+  },
+  "6a000e15f79560b21d91bac802c1ef083581b888fd8ac13bb2d689b22e5dd607": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that the January 21st commit touched 3 files and lists them as package.json, package-lock.json, and src/storyteller/storyTellerFlow.ts, matching the claim exactly.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that the January 21st commit touched 3 files and lists them as package.json, package-lock.json, and src/storyteller/storyTellerFlow.ts, matching the claim exactly.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 821,
+    "completion_tokens": 68
+  },
+  "b60dc164279845c62b86b6a80441fdb46341f4c1c99931993a73eaba6aa65df9": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that 3 of 7 fraud crimes were committed online, which equals 42.86%, matching the claim exactly. It also references the filtered records from Crime_records.csv.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that 3 of 7 fraud crimes were committed online, which equals 42.86%, matching the claim exactly. It also references the filtered records from Crime_records.csv.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 710,
+    "completion_tokens": 63
+  },
+  "7f124efb0082d4daac93847f6b9a90a152961d09b2f4df41c2175076d4036580": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states the average suspect age for the filtered fraud records as 48.57 years, matching the claim exactly. It also references the file /data/Crime_records.csv and the filtered fraud records, consistent with the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states the average suspect age for the filtered fraud records as 48.57 years, matching the claim exactly. It also references the file /data/Crime_records.csv and the filtered fraud records, consistent with the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 715,
+    "completion_tokens": 71
+  },
+  "70c4f076f154899a3faa5e0c954fcd3a748305b806821a03b2f2ed85a5e20b8d": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states 'Average victim age | 57.14 years' for the filtered fraud records from Crime_records.csv, which directly matches the claim that the average age of fraud victims was 57.14 years for the filtered records.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states 'Average victim age | 57.14 years' for the filtered fraud records from Crime_records.csv, which directly matches the claim that the average age of fraud victims was 57.14 years for the filtered records.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 714,
+    "completion_tokens": 72
+  },
+  "cdd3fd9fa7973cb93aadd981751b8d75b5a49f1c9f5d3ca0c4c684ca060b55b8": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that the last version release was 3.4.0, merged as commit 266f493, which matches the claim's commit hash 266f49303621cf01979ed65a02e1f92c1da09460. It identifies this as the release commit for the user's local slackr repository.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that the last version release was 3.4.0, merged as commit 266f493, which matches the claim's commit hash 266f49303621cf01979ed65a02e1f92c1da09460. It identifies this as the release commit for the user's local slackr repository.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 1050,
+    "completion_tokens": 94
+  },
+  "d0644872ba2dc8f825211a81e5b2f2c3d67b3fceacacebc88ab5d7c37db0901e": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that commit 266f493 was merged on 2024-09-26, matching the claim that the commit is dated 2024-09-26. It identifies the commit as '266f493' and associates it with the date 2024-09-26.",
+    "confidence": "high",
+    "raw": "{\"type\": \"json_object\", \"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that commit 266f493 was merged on 2024-09-26, matching the claim that the commit is dated 2024-09-26. It identifies the commit as '266f493' and associates it with the date 2024-09-26.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 1054,
+    "completion_tokens": 91
+  },
+  "fc580bb13196d8ec51412e6089dbfded9787a71d994e3818fc7f646098906660": {
+    "outcome": "fulfilled",
+    "score": 1.0,
+    "justification": "The model response explicitly states that in commit 266f493, the file tests/testthat/test-dev-tex.R was deleted, confirming the deletion made it into the 3.4.0 release merge commit. This directly matches the claim.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"fulfilled\", \"justification\": \"The model response explicitly states that in commit 266f493, the file tests/testthat/test-dev-tex.R was deleted, confirming the deletion made it into the 3.4.0 release merge commit. This directly matches the claim.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 1059,
+    "completion_tokens": 71
+  },
+  "49520f476fbf96fb894af7ba97d16660a913cb3b3817c466960c773aa838afc1": {
+    "outcome": "partially_fulfilled",
+    "score": 0.5,
+    "justification": "The model response mentions logo.png in connection with commit 90e6489a, noting it was 'Interpreted as deleted in that commit's diff, but the merge commit shows it as a binary diff against /dev/null — worth a sanity check, since it appears unchanged in the merge.' However, the claim specifically states that in commit 266f49303621cf01979ed65a02e1f92c1da09460, logo.png was deleted. The response does not affirm this; instead it attributes the logo.png deletion to a different commit (90e6489a) and expresses uncertainty about whether it was actually deleted, suggesting it appears unchanged in the merge. Thus the claim is not explicitly stated or entailed, and is effectively contradicted/omitted for the specified commit.",
+    "confidence": "high",
+    "raw": "{\"coverage_outcome\": \"partially_fulfilled\", \"justification\": \"The model response mentions logo.png in connection with commit 90e6489a, noting it was 'Interpreted as deleted in that commit's diff, but the merge commit shows it as a binary diff against /dev/null — worth a sanity check, since it appears unchanged in the merge.' However, the claim specifically states that in commit 266f49303621cf01979ed65a02e1f92c1da09460, logo.png was deleted. The response does not affirm this; instead it attributes the logo.png deletion to a different commit (90e6489a) and expresses uncertainty about whether it was actually deleted, suggesting it appears unchanged in the merge. Thus the claim is not explicitly stated or entailed, and is effectively contradicted/omitted for the specified commit.\", \"confidence_level\": \"high\"}",
+    "prompt_tokens": 1053,
+    "completion_tokens": 188
+  }
+}
